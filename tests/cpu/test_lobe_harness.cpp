@@ -240,9 +240,15 @@ TEST_SUITE("full") {
   const double kGateAlpha = st::sidak_alpha(st::kFamilyAlpha, kGateM);
 
   TEST_CASE("lobe_harness/a pdf off by two percent is rejected") {
+    // A 2 % scale of the expected counts adds 0.02^2 N to the statistic (N = live samples), over the dof of
+    // about 127 live cells at ires 8: with 4000 samples per cell (N about 1.0e6) that is about 410 + 127 =
+    // 540 +- 16 against a critical value near 208 at the gate's alpha; the suites' usual 2000 per cell
+    // would sit near 227 +- 26 and fail to reject about one run in four.
     st::Family fam("lobe_harness pdf", kGateM);
     const st::Run run = st::begin("lobe_harness/a pdf off by two percent is rejected", fam);
-    const st::Chi2Result r = lc::chi2_sphere(run, lobe_of({1.02, 1.0}), kWo, chi2_opts(run.seed)).res;
+    lc::Chi2Opts o = chi2_opts(run.seed);
+    o.samples_per_cell = 2000.0;  // the sphere has twice the cells of the hemisphere it uses: 4000 per live cell
+    const st::Chi2Result r = lc::chi2_sphere(run, lobe_of({1.02, 1.0}), kWo, o).res;
     std::printf("lobe_harness pdf x1.02: seed %llu chi2 %.1f dof %d p %.3g (gate alpha %.2e)\n", (unsigned long long)run.seed, r.chi2, r.dof, r.p,
                 kGateAlpha);
     CHECK(!r.pass);
@@ -280,24 +286,24 @@ TEST_SUITE("full") {
 
   TEST_CASE("lobe_harness/a correct Lambertian passes 50 seeds within the family alpha") {
     // 50 independent chi-squared runs counted against a local family of m = 50: each at the Sidak alpha
-    // of 0.01 over 50 tests, so a correct sampler is rejected in at most 1 % of such batches. The batch
-    // seed is the case's own (seed_for of its name, replaced by --seed); run i uses mix_bits(batch + i),
-    // so --seed=<batch> reproduces the batch and the failing i is printed.
+    // of 0.01 over 50 tests. The seeds are fixed, not the suite's rotating ones: this is a property test
+    // of the harness (a correct sampler passes these 50), not a statistical gate, so it must not draw on
+    // the full suite's error budget with a seed that changes per commit.
     const std::string name = "lobe_harness/a correct Lambertian passes 50 seeds within the family alpha";
     st::Family fam("lobe_harness seeds", 50);
-    const uint64_t batch = st::begin(name, fam).seed;
     int rejected = 0;
     for (int i = 0; i < 50; ++i) {
-      const uint64_t seed = st::mix_bits(batch + uint64_t(i));
+      const uint64_t seed = st::mix_bits(0x1A3Bu + uint64_t(i));
       const st::Run run{name, seed, &fam};
       const st::Chi2Result r = lc::chi2_sphere(run, lobe_of({}), kWo, chi2_opts(seed)).res;
       if (!r.pass) {
         ++rejected;
-        std::printf("lobe_harness: batch seed %llu run %d rejected: %s\n", (unsigned long long)batch, i, r.message.c_str());
+        std::printf("lobe_harness: fixed seed %llu (run %d) rejected: %s
+", (unsigned long long)seed, i, r.message.c_str());
       }
     }
-    std::printf("lobe_harness: batch seed %llu, %d of 50 runs rejected a correct Lambertian at per-test alpha %.2e\n",
-                (unsigned long long)batch, rejected, fam.alpha());
+    std::printf("lobe_harness: %d of 50 fixed seeds rejected a correct Lambertian at per-test alpha %.2e
+", rejected, fam.alpha());
     CHECK(fam.count() == 50);
     CHECK(rejected == 0);
   }

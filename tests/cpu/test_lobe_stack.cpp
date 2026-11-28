@@ -203,7 +203,7 @@ double f82_ref(double f0, double tint, double mu) {
 lc::Uniforms3 StratifiedUniforms::operator()(int64_t k) const {
   const uint64_t i = uint64_t(k) / uint64_t(strata), j = uint64_t(k) % uint64_t(strata);
   const uint64_t h = (i * uint64_t(strata) + j) ^ row_key;
-  return lc::Uniforms3{Real2{Real((double(i) + hash_unit(h)) / strata), Real((double(j) + hash_unit(h ^ salt)) / strata)}, Real(0)};
+  return lc::Uniforms3{Real2{Real((double(i) + hash_unit(h)) / strata), Real((double(j) + hash_unit(h ^ salt)) / strata)}, Real(hash_unit(h ^ 0x77777777ull))};
 }
 
 // FNV-1a 64 over the bit patterns of the stack's outputs: a golden of many values in one number.
@@ -1022,7 +1022,7 @@ TEST_SUITE("gate") {
     o.samples_per_cell = 1000.0;  // the sphere has twice the cells of the hemisphere it used
     o.uniform = [&run](int ires, uint64_t k) {
       const uint64_t key = run.seed ^ (uint64_t(ires) << 56) ^ k;
-      return lc::Uniforms3{Real2{Real(hash_unit(key)), Real(hash_unit(~key))}, Real(0)};
+      return lc::Uniforms3{Real2{Real(hash_unit(key)), Real(hash_unit(~key))}, Real(hash_unit(key ^ 0x77777777ull))};
     };
     const lc::Chi2Sphere c = lc::chi2_sphere(run, stack_lobe(fx, p, frame), local_dir(mu, 0.7), o);
     char tag[96];

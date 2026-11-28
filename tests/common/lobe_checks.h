@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // The checks every lobe test makes, once: white furnace, chi-squared of the sampler against the pdf over
 // the full sphere, the pdf integral against the dead fraction, and the CPU/GPU weight agreement rows.
-// A lobe is three callables in its local shading frame (z = normal): sample(wo, u) -> LobeSample,
-// eval(wo, wi) -> LobeEval, pdf(wo, wi) -> Real, plus a label; a stack or any lobe that works in
+// A lobe is three callables in its local shading frame (z = normal): sample(wo, u, u_lobe) -> LobeSample,
+// eval(wo, wi) -> LobeEval and pdf(wo, wi) -> Real; a stack or any lobe that works in
 // world space wraps itself in lambdas that convert. The functions measure and return; the check_*
 // wrappers print and CHECK. Everything is header-only templates because tests/common is compiled
 // into both test executables, and `Real` is the including translation unit's (float, or double in an
@@ -14,6 +14,8 @@
 // are the old lobe_stack chi2 case's own allowance, not V2's), 5 (p99.9 relative error of f cos / pdf
 // against a double reference);
 // tests/common/stat.h (families, energy_test, chi2 pooling and the re-run at 2x resolution).
+// Power: at the suites' usual n = 256,000, ires 8, the chi-squared alone catches a 2 % normalisation error
+// only about three times in four; the deterministic pdf-integral checks are what pin normalisation.
 #pragma once
 #include "core/real.h"
 #include "core/spectrum.h"
