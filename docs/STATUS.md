@@ -5,8 +5,8 @@ Overwritten by the lead only. Live facts (branches, PRs, last gate) come from `t
 ## Current milestone
 M2 "Lobes, shadows and media" (docs/PLAN-M2.md: six slices, the `shade_surface` spine, the kernel-split decision of
 task 248). Slice 0 is open: order and batches in tasks/README.md, runbook and handover in docs/LEAD.md, items
-without a task in docs/BACKLOG.md. Landed in M2 so far: 238, 239, 242, 244, 267, 268, 272; 271 by lead commit. Written and not dispatched: 240, 241,
-243-266 (scope-checked and critiqued by the eighth lead) and 269, 270 (ninth lead: the second machine and the
+without a task in docs/BACKLOG.md. Landed in M2 so far: 238, 239, 242, 244, 267, 268, 270, 272; 271 by lead commit. Written and not dispatched: 240, 241,
+243-266 (scope-checked and critiqued by the eighth lead) and 269 (ninth lead: the second machine and the
 M1b retrospective's open recommendations; pre-flighted, 269, 270, 272 revised after the Opus critique; rulings 117, 118).
 M1b "First light" closed 2026-11-28 (owner decision 47): the owner looked at the gallery and report (25 images;
 grating orders, OIDN before and after, metal edge colour) and approved all of it. Accepted as measured: B-19 idle
