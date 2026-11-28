@@ -16,3 +16,6 @@ Budget: gate +0.6 s declared (one tools fixture at about 3 times nominal; stop a
 Depends on: 268 (the off-reference rule). Collisions: check.ps1 with 268 (lines 398 and 605-615: 268 first), 245, 246, 250, 269; lock.ps1 with nothing open; tools/lib/summary.ps1 with nothing open; docs/decisions/0009 d13 with 268's preamble sentence (a different line); tools/budgets.toml with 261 and 265 (other rows).
 Size: S (about 80 lines of script and a fixture); stop and report at 2x.
 Progress:
+- Reference run (this worktree, 2026-11-29): check full PASS 1154.7 s net, waited 176.2 s, 20-line tail with budget 1200 s; gate 149.6 s wall, builds+compile timing 5.1 s and build probe 17.1 s excluded. Without cold reference renders (denoise check 413.9 s step, 385 s of renders): 740.8 s net (769.7 s if only the 385 s is taken out).
+- Margin is 45 s: a cold-reference run is near the limit; the first try failed in the nested gate (B-09 199 s) under another worktree's load, the second (machine quiet) passed.
+- Limits: B-10 12 -> 20 min; check-full lock ceiling 1440 -> 2400 s. Outside Scope: none (docs/BACKLOG rows and 0009 d8/d13 were in Scope). Canary: tools/canary.ps1 272 PASS.
