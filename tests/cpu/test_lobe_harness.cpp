@@ -298,12 +298,10 @@ TEST_SUITE("full") {
       const st::Chi2Result r = lc::chi2_sphere(run, lobe_of({}), kWo, chi2_opts(seed)).res;
       if (!r.pass) {
         ++rejected;
-        std::printf("lobe_harness: fixed seed %llu (run %d) rejected: %s
-", (unsigned long long)seed, i, r.message.c_str());
+        std::printf("lobe_harness: fixed seed %llu (run %d) rejected: %s\n", (unsigned long long)seed, i, r.message.c_str());
       }
     }
-    std::printf("lobe_harness: %d of 50 fixed seeds rejected a correct Lambertian at per-test alpha %.2e
-", rejected, fam.alpha());
+    std::printf("lobe_harness: %d of 50 fixed seeds rejected a correct Lambertian at per-test alpha %.2e\n", rejected, fam.alpha());
     CHECK(fam.count() == 50);
     CHECK(rejected == 0);
   }
