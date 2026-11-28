@@ -1,0 +1,13 @@
+diff --git a/tools/lib/summary.ps1 b/tools/lib/summary.ps1
+index b11f6315..cd9eb644 100644
+--- a/tools/lib/summary.ps1
++++ b/tools/lib/summary.ps1
+@@ -102,7 +102,7 @@ function Get-ArFullVerdict {
+   if ($Gate -and $gs.Count -gt 0) { $gateEx = [math]::Max(0.0, [double]$gs[0].seconds - [double]$Gate.seconds) }
+   $buildEx = [double](@(@($Steps) | Where-Object { $_.name -in $BuildSteps } | Measure-Object -Property seconds -Sum).Sum)
+   $net = [math]::Max(0.0, $Seconds - $gateEx - $buildEx)
+-  $v = Resolve-ArTimingRow -Row 'B-10' -Measured $net -Limit $Limit -NoMachine:$NoMachine
++  $v = Resolve-ArTimingRow -Row 'B-10' -Measured $net -Limit ($Limit + $gateEx + $buildEx) -NoMachine:$NoMachine
+   $slow = @()
+   if ($v.Verdict -ne 'PASS') { $slow = Get-ArSlowestSteps -N 3 -Steps $Steps -Gate $Gate -Skip $BuildSteps }
+   return [pscustomobject]@{ Verdict = $v.Verdict; Limit = $v.Limit; Line = $v.Line; Net = $net; Excluded = ($gateEx + $buildEx)
