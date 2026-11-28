@@ -85,6 +85,7 @@ AR_NS_END
 #include <functional>
 #include <limits>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "common/stat.h"
@@ -450,16 +451,25 @@ inline void check_pdf_vs_dead(const std::string& tag, const Chi2Sphere& c) {
 
 // ---- weight agreement (Verification 5) ---------------------------------------------------------
 
-// f cos / pdf of n samples, 4 lanes each, widened to double; sample_i(i) -> LobeSample. The weight is
+// f cos / pdf of n samples, 4 lanes each, widened to double; sample_i(i) -> LobeSample, called from
+// several threads (it must be a pure function of i). The weight is
 // formed in Real by the function the CUDA module runs (lobe_agree_weight), so the reference and the
 // device differ only in the lobe's arithmetic, never in this step.
 template <class F>
 std::vector<double> weights(size_t n, F&& sample_i) {
   std::vector<double> out(4 * n, 0.0);
-  for (size_t i = 0; i < n; ++i) {
-    const Spec w = ar::lobe_agree_weight(sample_i(i));
-    for (int l = 0; l < 4; ++l) out[4 * i + l] = double(w.v[l]);
-  }
+  // Inputs are independent, so contiguous chunks on threads give the result of one thread.
+  const size_t workers = std::min<size_t>(std::max(1u, std::thread::hardware_concurrency()), 8);
+  const auto run = [&](size_t lo, size_t hi) {
+    for (size_t i = lo; i < hi; ++i) {
+      const Spec w = ar::lobe_agree_weight(sample_i(i));
+      for (int l = 0; l < 4; ++l) out[4 * i + l] = double(w.v[l]);
+    }
+  };
+  std::vector<std::thread> pool;
+  for (size_t t = 1; t < workers; ++t) pool.emplace_back(run, n * t / workers, n * (t + 1) / workers);
+  run(0, n / workers);
+  for (std::thread& t : pool) t.join();
   return out;
 }
 
