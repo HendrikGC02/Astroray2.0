@@ -15,3 +15,4 @@ Budget: gate +0.3 s declared (the self-test gains cases; `fast_landing` runs in 
 Depends on: 268. Collisions: tools/land.ps1 with 245 (lines 240-265, the Blender suites) and 268 (perf refusals at 277-320, if it moves them); 270 lands after 268 and rebases on 245; landing.ps1 with no open task; tools/gate_table.py with 212's table users; tests/tools/fast_landing.ps1 with 268's fixtures only by file listing.
 Size: S (about 140 lines of script); stop and report at 2x. Split point: the writer first, the tracked file second.
 Progress:
+- Files: tools/land.ps1, tools/lib/landing.ps1, tools/land_history.py, tools/gate_table.py, tests/tools/fast_landing.ps1, tests/tools/land_fixture/run_cases.ps1, tasks/270.canary.patch; docs/LEAD.md and 0009 d26 lines proposed in the PR (not edited).

@@ -205,23 +205,57 @@ function Invoke-LandingCleanup {
 
 # Phase clocks (seconds, summed over attempts). lock_wait is the sum of Enter-ArMachineLock waits seen in this process.
 $script:LandTimes = [ordered]@{ rebase_s = 0.0; scenes_s = 0.0; canary_s = 0.0; blender_suites_s = 0.0; gate_s = 0.0; ci_wait_s = 0.0; merge_s = 0.0; lock_wait_s = 0.0 }
+# The step a refusal or failure is attributed to (history `step`): the phase clocks set it, land.ps1 sets the rest.
+$script:LandStep = 'prepare'
+$script:LandStepOf = @{ rebase_s = 'rebase'; scenes_s = 'scenes'; canary_s = 'canary'; blender_suites_s = 'blender'; gate_s = 'gate'
+  perf_s = 'perf'; perf_shares_s = 'perf'; ci_wait_s = 'ci'; merge_s = 'merge' }
 function Measure-LandPhase([string]$Key, [scriptblock]$Body) {
+  if ($script:LandStepOf.ContainsKey($Key)) { $script:LandStep = $script:LandStepOf[$Key] }
   $sw = [Diagnostics.Stopwatch]::StartNew()
   try { & $Body } finally { $script:LandTimes[$Key] += $sw.Elapsed.TotalSeconds }
 }
 
+# out/land/history.jsonl of the main checkout; ASTRORAY_LAND_HISTORY names another file (tests never write the real one).
+function Get-LandingHistoryPath([string]$Main) {
+  if ($env:ASTRORAY_LAND_HISTORY) { return $env:ASTRORAY_LAND_HISTORY }
+  return (Join-Path $Main 'out/land/history.jsonl')
+}
+
+# The last merged line: refused, failed and merge_finished lines carry no gate_s. A line with no outcome is merged.
 function Get-LandingLastGate([string]$Main) {
-  $f = Join-Path $Main 'out/land/history.jsonl'
+  $f = Get-LandingHistoryPath $Main
   if (-not (Test-Path $f)) { return $null }
-  $last = @(Get-Content $f | Where-Object { $_.Trim() }) | Select-Object -Last 1
-  if (-not $last) { return $null }
-  return ($last | ConvertFrom-Json)
+  $lines = @(Get-Content $f | Where-Object { $_.Trim() })
+  for ($i = $lines.Count - 1; $i -ge 0; $i--) {
+    $r = $lines[$i] | ConvertFrom-Json
+    if (-not $r.outcome -or $r.outcome -eq 'merged') { return $r }
+  }
+  return $null
 }
 
 function Add-LandingHistory([string]$Main, $Record) {
-  $dir = Join-Path $Main 'out/land'
-  New-Item -ItemType Directory -Force $dir | Out-Null
-  [IO.File]::AppendAllText((Join-Path $dir 'history.jsonl'), (($Record | ConvertTo-Json -Compress) + "`n"), [Text.UTF8Encoding]::new($false))
+  $f = Get-LandingHistoryPath $Main
+  New-Item -ItemType Directory -Force (Split-Path -Parent $f) | Out-Null
+  [IO.File]::AppendAllText($f, (($Record | ConvertTo-Json -Compress) + "`n"), [Text.UTF8Encoding]::new($false))
+}
+
+# The tracked per-machine copy (docs/retro/land-history-<machine id>.jsonl): the live lines it lacks, appended in
+# order, compared as exact JSON lines. Dry-run lines are not history. Returns how many were added.
+function Export-LandingHistory([string]$Live, [string]$Tracked) {
+  if (-not (Test-Path $Live)) { throw "no history to export: $Live does not exist" }
+  $have = [Collections.Generic.HashSet[string]]::new()
+  $old = if (Test-Path $Tracked) { @(Get-Content $Tracked | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }) } else { @() }
+  foreach ($l in $old) { [void]$have.Add($l) }
+  $add = @()
+  foreach ($l in (Get-Content $Live | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })) {
+    if (($l | ConvertFrom-Json).dry_run) { continue }
+    if ($have.Add($l)) { $add += $l }
+  }
+  if ($add.Count) {
+    New-Item -ItemType Directory -Force (Split-Path -Parent $Tracked) | Out-Null
+    [IO.File]::WriteAllText($Tracked, ((@($old) + $add) -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+  }
+  return $add.Count
 }
 
 function Format-LandingTiming($Times, [int]$Attempts) {
