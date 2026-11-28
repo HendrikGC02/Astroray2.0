@@ -15,3 +15,10 @@ Budget: gate +0.5 s declared (cases are ported, not added; the detection-power c
 Depends on: none. Blocks: 253, 254, 257, 258, 259 use it (they may start on its branch state; they land after it). Collisions: the three lobe test files with 247 and 253 (the later one rebases).
 Size: M (about 300 lines of test support); stop and report at 2x.
 Progress:
+- Files I will change: tests/common/lobe_checks.h (new), tests/cpu/test_lobe_{eon,ggx,metal,stack,harness}.cpp, tests/gpu/kernels/lobe_agree.cu, tests/gpu/test_lobe_agree.cpp (new), tasks/249.canary.patch; outside Scope: tests/gpu/test_lobe_agree_f64.cpp (the f64 reference needs its own AR_REAL_DOUBLE translation unit, as test_agree_pure_f64.cpp), tools/budgets.toml only if a row is needed.
+- Today's methods, all gate cases `st::begin(name, gate_family())` with splitmix64 uniforms seeded `mix_bits(run.seed ^ ++ci)`:
+- ggx/metal "energy vs quadrature": 1e5 samples, mean f cos/pdf per lane vs midpoint f cos (ggx 512x1024 solid angle; metal half-vector 1024x256), `energy_test`. eon "energy vs analytic albedo": same 1e5 samples, truth Eq. 28 table; r=0 deterministic to 1e-6.
+- chi2 ggx (roughness 0.3|0.5|1, mu .3/.6/.95), metal (0.1|0.5|1, mu .3/.8): full sphere, 8 log bands (alpha/2..pi) about the mirror direction x 16 sectors, 2000 samples per cell, expected by 48x48 midpoint per cell, retry at 16. eon chi2: 5 configs, 8 equal-z bands x 16 sectors on z in [0,1], 12x12 midpoint, 2000/cell.
+- pdf integral (fast): ggx 3 mu x half-vector 2000x180, within 1e-3 of python pins; metal same grid, <= 1+1e-3 and > 0.5; eon solid angle 256x512, within 1e-3 of 1.
+- stack: furnace (full) 1024^2 stratified hash, 15 rows, lane 0, band 0.99..1.002; metal furnace (4 lanes, threaded) same band; out-of-range ior furnace 512^2; chi2 mixture 4 configs: 8 equal-z bands x 16 sectors on z in [0,1], 32x32 midpoint, pdf integral vs alive fraction within 1e-3 + 4 se.
+- Baselines of every lobe_* case, f32 and f64 copies: out/tmp/249/before_*.log (not committed).
