@@ -11,11 +11,24 @@ index 22d92d16..a50bf997 100644
                          red = True   # a refusal or failure at the gate step is one red gate run
                      else:
                          continue     # any other step, and merge_finished, is not a gate run
+diff --git a/tools/land.ps1 b/tools/land.ps1
+index 58cf40ba..c8e8a14e 100644
+--- a/tools/land.ps1
++++ b/tools/land.ps1
+@@ -137,7 +137,7 @@ function Write-LandOutcome([string]$Outcome, [string]$Cause = '', $Extra = $null
+     Add-LandingHistory $mainCheckout $rec
+   } catch { Write-Host "WARN land: history line not written: $($_.Exception.Message)" }
+ }
+-function Refuse([string]$why, [string]$cause = '') { Undo-LandCommit; Write-Host "REFUSE land: $why"; Write-LandOutcome 'refused' $cause; exit 1 }
++function Refuse([string]$why, [string]$cause = '') { Undo-LandCommit; Write-Host "REFUSE land: $why"; exit 1 }
+ function Fail([string]$why, [string]$cause = '') { Write-Host "FAIL land: $why"; Undo-LandCommit; Write-LandOutcome 'failed' $cause; exit 1 }
+ function GitX {
+   $o = & git @args 2>&1 | ForEach-Object { "$_" }
 diff --git a/tools/land_history.py b/tools/land_history.py
-index ea834cae..32931f76 100644
+index 55ce84c7..408274f8 100644
 --- a/tools/land_history.py
 +++ b/tools/land_history.py
-@@ -143,7 +143,7 @@ def fmt(x):
+@@ -144,7 +144,7 @@ def fmt(x):
  
  def report(all_recs, ledger_text=None):
      out = []
@@ -25,7 +38,7 @@ index ea834cae..32931f76 100644
      landings = len(recs)
      attempts = sum(int(r['attempts']) for r in recs)
 diff --git a/tools/lib/landing.ps1 b/tools/lib/landing.ps1
-index 670b499a..f628bb45 100644
+index 8724b425..4a7fc882 100644
 --- a/tools/lib/landing.ps1
 +++ b/tools/lib/landing.ps1
 @@ -217,7 +217,7 @@ function Measure-LandPhase([string]$Key, [scriptblock]$Body) {
@@ -46,7 +59,7 @@ index 670b499a..f628bb45 100644
    }
    return $null
  }
-@@ -249,7 +249,7 @@ function Export-LandingHistory([string]$Live, [string]$Tracked) {
+@@ -250,7 +250,7 @@ function Export-LandingHistory([string]$Live, [string]$Tracked) {
    $add = @()
    foreach ($l in (Get-Content $Live | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() })) {
      if (($l | ConvertFrom-Json).dry_run) { continue }
