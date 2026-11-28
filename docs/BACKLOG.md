@@ -22,6 +22,7 @@ them. Milestone is where the item must be settled at the latest.
 | Addon | B-31 instance loop 39.8 / 88.5 ms per 10k against 30 | 129 | M2 slice D | |
 | Lights | Spectral blackbody lamp (lamps render BLACKBODY as RGB today) | 068 | M4 | |
 | Tests | `lobe_metal/pdf integral roughness 0.5` and `1.0` only check `<= 1 + 1e-3` and `> 0.5`, so a metal pdf that is 2 % high there passes (GGX pins its integrals to the python values). They could use `lobe_check::check_pdf_vs_dead` or pins like `lobe_ggx`'s | 249 | M2 | |
+| Tests | Chi-squared power of the lobe cases (`lobe_check::chi2_sphere`): at the suites' usual n = 256,000 (2000 samples per cell, ires 8) a 2 % normalisation error gives a statistic near 227 +- 26 against a critical value near 208 at the gate's per-test alpha (5e-6), so the chi-squared alone catches it about three times in four; the deterministic pdf-integral checks pin normalisation. At 4000 per cell it is 540 +- 16 and always caught. Size a lobe task's chi-squared cases knowingly | 249 | M2 slice A | |
 | Tests | Check 14's constant-hero exception | 078 | M2 | |
 | Tests | Flaky once: `cpu_device/parallel_for rethrows`, `wavelengths/stratified lane positions`, `mesh/remove erases the record`, Blender smoke `test_cancel_returns_partial_result` | several | M2 close | the task that sees one again files it |
 | Tests | Fault tests leave temp dirs; minidumps land in the cwd | 132 | M2 close | |
