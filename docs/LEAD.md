@@ -83,10 +83,12 @@ repository text; treat its answer as a draft.
 
 ## Handover (ninth lead, planning session, 2026-11-28)
 State for the tenth lead, who starts on the laptop from a fresh clone (earlier handovers hold where not superseded).
-- Landed this session on the reference machine: 267 (1b6c9ce3; CUDA architecture at configure time, sm_120 reference set, device
-  pre-check) and 268 (8956dde3; machine profiles, machine-id cache, off-reference lines); 271 as lead commit 3d937f33. Also on
-  main: owner decision 47, rulings 117 (B-38 baseline re-recorded: the machine read 6 % slow, the baseline commit too) and 118
-  (B-10's clock), STATUS and tasks/README.md for M2, docs/SETUP.md, tasks 269, 270, 272 revised after an Opus critique.
+- Landed this session on the reference machine (7): 267 (1b6c9ce3; CUDA architecture at configure time, sm_120 reference set,
+  device pre-check), 268 (8956dde3; machine profiles, machine-id cache, off-reference lines), 244 (5140bdb0; Approx checks that
+  could not fail), 272 (04865f47; B-10 enforced at 20 min, ruling 118), 270 (52293e7b; land records every outcome,
+  `history-export`), 249 (cdf5ac52; the lobe check harness); 271 as lead commit 3d937f33. `check full` passed on 272's branch
+  (731 s warm, 1,155 s with cold references). Also on main: owner decision 47, rulings 117 and 118, STATUS and tasks/README.md
+  for M2, docs/SETUP.md, tasks 269, 270, 272 revised after an Opus critique. Nothing is running; no branch is left unlanded.
 - First on the laptop (RTX 3000 Ada by the owner's description, sm_89, 8 GB, 16 cores / 22 threads): SETUP sections 1-2;
   `tools/build.ps1` (prints the architecture it chose and writes the machine-id cache), `check fast`, `check gate`. Expect
   `off-reference` lines, not failures, on timing rows; a real failure there is a finding about 267 or 268, which have never run
@@ -98,6 +100,11 @@ State for the tenth lead, who starts on the laptop from a fresh clone (earlier h
   measure it before believing a perf failure of byte-identical kernels. (30) land's canary rule reads documentation text
   (BACKLOG). (31) A process diff needed three Opus rounds again (268, as 231 and 197): the second round's defect was made by
   the first round's fix. Send the fix diff of a gate-changing task back to the reviewer, always.
+  (32) The same held for a test harness (249): the second round found an underpowered case and an uncounted family that the
+  first round's fixes created. Count on two Opus rounds for anything statistical or gate-changing; of this session's six
+  reviewed landings none passed its first round clean (three FAIL, two PASS WITH FIXES twice or once, one PASS WITH FIXES).
+  (33) Landed worktrees leave unregistered folders under .claude/worktrees because a process still holds a file; they are
+  safe to delete once the session that spawned them has ended.
 - Lessons from M1a and M1b taken together: (22) Task count came out at 4.4 times the roadmap estimate twice, with 22 % added
   mid-milestone and 35 % of landings spent on tooling and debts: size M2's slices on that, not on the estimate. (23) Agent work
   was 13 % of a task's time; waiting on locks, answers and hosted ci was most of the rest. What paid: ci beside the gate
