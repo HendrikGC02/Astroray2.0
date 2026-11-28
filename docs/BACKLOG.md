@@ -25,8 +25,7 @@ them. Milestone is where the item must be settled at the latest.
 | Tests | Flaky once: `cpu_device/parallel_for rethrows`, `wavelengths/stratified lane positions`, `mesh/remove erases the record`, Blender smoke `test_cancel_returns_partial_result` | several | M2 close | the task that sees one again files it |
 | Tests | Fault tests leave temp dirs; minidumps land in the cwd | 132 | M2 close | |
 | Tests | Windowed canaries start one Blender per case | 137 draft | M2 close | |
-| Tools | `check full`'s `waited` may omit Blender lock waits (verify) | 131 | M2 slice 0 | 272 |
-| Tools | `astroray_tests_cpu --tier=full` is run by `check full` (tools/check.ps1 line 487, step `cpu full tests`); 29 of 37 budget rows are checked by nothing | retrospective | M2 slice 0 | 272 |
+| Tools | `astroray_tests_cpu --tier=full` is run by `check full` (tools/check.ps1 line 487, step `cpu full tests`); 29 of 37 budget rows are checked by nothing (B-10 now is, 272: 28 of 37) | retrospective | M2 slice 0 | 272 |
 | Tools | Landing several green branches in one gate run | R7 | M2 | |
 | Report | The gallery section shows the M1b set (216); still missing: history lines for the build-time, pass_ms and ray-count sections, so they print "awaiting" | 100 | M2 slice E | |
 | Report | The grating showcase (`scenes/ext_grating_card`) reads weakly: order 1 is washed to white and its blue-before-red edge holds on one side only; order 2 holds on both. Reframe: a smaller lamp, a closer camera, more spp | 216 | M2 slice E | |

@@ -16,10 +16,10 @@ $script:ArHeldAt = ''
 
 # Longest a tool may hold the machine lock before its own watchdog stops it (seconds). Each row is 2 x the
 # longest hold measured in out/land/history.jsonl (canary_s 1496.6, blender_suites_s 628.1, gate_s 375.3,
-# perf_s 375.7) and out/check/*.json (gate 184 s, full 637 s net), rounded up to a whole minute; rows with no
+# perf_s 375.7) and out/check/*.json (gate 184 s), rounded up to a whole minute; check-full is 2 x B-10 (2 x 20 min); rows with no
 # recorded long hold (build, test, bench, gate_runs) are a stated estimate. `other` keeps the old 3600 s.
 $script:ArLockCeilings = @{
-  'build' = 600; 'test' = 900; 'check-gate' = 780; 'check-full' = 1440; 'canary' = 3000; 'blender' = 1260
+  'build' = 600; 'test' = 900; 'check-gate' = 780; 'check-full' = 2400; 'canary' = 3000; 'blender' = 1260
   'perf' = 780; 'bench' = 1800; 'gate_runs' = 1200; 'other' = 3600
 }
 $script:ArLockJobByScript = @{

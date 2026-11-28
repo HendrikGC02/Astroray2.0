@@ -60,9 +60,11 @@ provisional = true
 
 [[budget]]
 id = "B-10"
-text = "≤ 12 min"
+text = "≤ 20 min"
+limit = 20
+unit = "min"
 tier = "every run"
-provisional = false
+provisional = true
 
 [[budget]]
 id = "B-11"

@@ -464,9 +464,9 @@ $global:LASTEXITCODE = $code
 
   # Budgets this tier enforces, from the machine copy of 0009 d13.
   $q = "import tomllib,json;d=tomllib.load(open('tools/budgets.toml','rb'))['budget'];" +
-       "print(json.dumps({b['id']:b['limit'] for b in d if 'limit' in b}))"
+       "print(json.dumps({b['id']:b['limit']*(60 if b.get('unit')=='min' else 1) for b in d if 'limit' in b}))"
   $lim = (& $py -I -c $q) | ConvertFrom-Json
-  $budget = if ($isCi -or $Tier -eq 'full') { $null } elseif ($Tier -eq 'gate') { $gateBudget } else { [double]$lim.'B-08' }
+  $budget = if ($isCi) { $null } elseif ($Tier -eq 'full') { [double]$lim.'B-10' } elseif ($Tier -eq 'gate') { $gateBudget } else { [double]$lim.'B-08' }
   $perTest = [double]$lim.'B-12'
 
   if ($Tier -eq 'gate') {
@@ -501,6 +501,12 @@ $global:LASTEXITCODE = $code
     $r = Step 'gate' { & pwsh -NoProfile -File tools/check.ps1 gate @dargs }
     if ($r.Code -ne 0) { Show-Tail $r 5; Fail 'gate failed (out/check/gate.log)' }
     try { $null = Set-ArMachineStanding } catch { Fail "machine id: $($_.Exception.Message)" }
+    # B-10's clock leaves out what the nested gate keeps off its own (build steps, compile timing, lock waits: ruling 118);
+    # its lock waits are full's waits too.
+    $gj = Join-Path $root 'out/check/gate.json'
+    if (-not (Test-Path $gj)) { Fail 'gate wrote no out/check/gate.json' }
+    $script:fullGate = Get-Content $gj -Raw | ConvertFrom-Json
+    $waited += [double]$script:fullGate.waited
     # The tools fixtures that left the gate's `tools tests` step (tests/tools/run_fast.ps1 $slow).
     $r = Step 'tools tests slow' { & pwsh -NoProfile -File tests/tools/run_fast.ps1 -Set slow }
     $r.Out | Where-Object { $_ -match '^(PASS|FAIL) ' } | ForEach-Object { Write-Host $_ }
@@ -713,6 +719,16 @@ if ($Tier -eq 'gate') {
     if ($v.Verdict -eq 'FAIL') { Fail "B-09: tier $(Get-OverText $v $budget) ($why)" }
     # Off-reference (or a profile that allows it): the budget stays as printed, the line says why it passes.
     $waive = $true; $why += "; $($v.Line)"
+  }
+} elseif ($Tier -eq 'full') {
+  $fv = Get-ArFullVerdict -Steps $script:ArSteps -Gate $script:fullGate -Seconds (Get-ArSeconds) -Limit $budget
+  Add-ArExcluded $fv.Excluded
+  $why = "gate builds and compile timing {0:N1} s, build probe {1:N1} s not counted" -f $fv.GateExcluded, $fv.BuildExcluded
+  if ($fv.Verdict -eq 'FAIL') { Fail "B-10: tier $(Get-OverText $fv $budget) (slowest: $($fv.SlowText))" }
+  if ($fv.Verdict -ne 'PASS') {
+    # Off-reference (or a profile that allows it): the budget stays as printed, the line says why it passes.
+    Write-ArOffReference $fv.Line
+    $waive = $true; $why += "; $($fv.Line); slowest: $($fv.SlowText)"
   }
 } elseif ($Tier -eq 'fast') {
   $v = Resolve-ArFastB08 -Seconds (Get-ArSeconds) -Budget $budget -Profiling:$Profiling -StartedByProfile:($env:ASTRORAY_PROFILE_RUN -eq '1') -NoMachine:$isCi
