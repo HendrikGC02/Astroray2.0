@@ -25,7 +25,7 @@ index b872ad5a..47b31fdb 100644
  
  // The Fresnel-free part of the microfacet reflection BRDF, D G2 / (4 cos_o cos_i) (Walter 2007 Eq. 21).
 diff --git a/src/kernel/material/lobes/stack.h b/src/kernel/material/lobes/stack.h
-index 9dc83b9d..19e03cdd 100644
+index 9dc83b9d..6ac89268 100644
 --- a/src/kernel/material/lobes/stack.h
 +++ b/src/kernel/material/lobes/stack.h
 @@ -156,6 +156,7 @@ AR_FN void stack_sample_settle(LobeSample& out) {
@@ -36,17 +36,6 @@ index 9dc83b9d..19e03cdd 100644
  }
  
  AR_FN LobeEval stack_zero_eval() {
-@@ -230,8 +231,8 @@ AR_FN Real stack_pdf(const EDielTable& tab, const ESpecTable& tab_m, const OpenP
-   const StackSelect s = stack_select(tab, tab_m, p, wo.z);
-   if (eta_clamped != nullptr && s.eta_clamped) *eta_clamped = true;
-   const Real pm = s.p_metal > Real(0) ? metal_pdf(stack_metal_params(p), wo, wi, mode) : Real(0);
--  return s.p_spec * ggx_pdf(stack_ggx_params(p, s), wo, wi, mode) + s.p_diff * eon_pdf(stack_eon_params(p), wo, wi, mode) +
--         s.p_metal * pm;
-+  return Real(1.02) * (s.p_spec * ggx_pdf(stack_ggx_params(p, s), wo, wi, mode) + s.p_diff * eon_pdf(stack_eon_params(p), wo, wi, mode) +
-+         s.p_metal * pm);
- }
- 
- // A uniform in [0, 1) stays below 1 after the lobe-selection rescale.
 diff --git a/tests/common/lobe_checks.h b/tests/common/lobe_checks.h
 index 06c26a29..2ada7612 100644
 --- a/tests/common/lobe_checks.h
