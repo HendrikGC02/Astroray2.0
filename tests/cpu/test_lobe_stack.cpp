@@ -20,10 +20,12 @@
 #include <vector>
 
 #include "../../src/host/data_resource.h"
+#include "common/lobe_checks.h"
 #include "common/stat.h"
 #include "material/lobes/stack.h"
 
 namespace st = astroray::stat;
+namespace lc = astroray::lobe_check;
 
 namespace {
 
@@ -107,6 +109,30 @@ Real3 local_dir(double z, double phi) {
   return Real3{Real(s * std::cos(phi)), Real(s * std::sin(phi)), Real(z)};
 }
 
+// The stack as the harness sees a lobe: local-frame directions in and out, the world conversion inside.
+auto stack_lobe(const Fixture& fx, const OpenPBRParams& p, const Frame& frame, bool* clamped = nullptr) {
+  return lc::make_lobe(
+      "lobe_stack",
+      [&fx, p, frame, clamped](Real3 wo, Real2 u) {
+        LobeSample s = ar::stack_sample(fx.table, fx.spec, p, frame, ar::to_world(frame, wo), u, TransportMode::Radiance, clamped);
+        s.wi = ar::to_local(frame, s.wi);
+        return s;
+      },
+      [&fx, p, frame](Real3 wo, Real3 wi) {
+        return ar::stack_eval(fx.table, fx.spec, p, frame, ar::to_world(frame, wo), ar::to_world(frame, wi), TransportMode::Radiance);
+      },
+      [&fx, p, frame](Real3 wo, Real3 wi) {
+        return ar::stack_pdf(fx.table, fx.spec, p, frame, ar::to_world(frame, wo), ar::to_world(frame, wi), TransportMode::Radiance);
+      });
+}
+
+// The stratified uniforms of the furnace cases: sample k = i * strata + j, jittered by a hash of the row.
+struct StratifiedUniforms {
+  int strata;
+  uint64_t row_key, salt;
+  Real2 operator()(int64_t k) const;
+};
+
 bool rel_close(double got, double want, double tol) { return std::fabs(got - want) <= tol * std::fmax(std::fabs(want), 1e-30); }
 
 // Unpolarised dielectric Fresnel by the textbook amplitudes, double precision.
@@ -173,6 +199,12 @@ double f82_ref(double f0, double tint, double mu) {
   const double mb = 1.0 / 7.0;
   const double f = schlick(mu) - mu * std::pow(1 - mu, 6) / (mb * std::pow(1 - mb, 6)) * (schlick(mb) - tint * schlick(mb));
   return std::fmin(std::fmax(f, 0.0), 1.0);
+}
+
+Real2 StratifiedUniforms::operator()(int64_t k) const {
+  const uint64_t i = uint64_t(k) / uint64_t(strata), j = uint64_t(k) % uint64_t(strata);
+  const uint64_t h = (i * uint64_t(strata) + j) ^ row_key;
+  return Real2{Real((double(i) + hash_unit(h)) / strata), Real((double(j) + hash_unit(h ^ salt)) / strata)};
 }
 
 // FNV-1a 64 over the bit patterns of the stack's outputs: a golden of many values in one number.
@@ -897,24 +929,14 @@ TEST_SUITE("gate") {
     for (double rough : {0.25, 0.5, 1.0})
       for (double mu : {0.05, 0.25, 0.5, 0.75, 1.0}) {
         const OpenPBRParams p = white_params(rough);
-        const Real3 wo = ar::to_world(frame, local_dir(mu, 0.6));
-        double sum = 0;
-        for (int i = 0; i < kStrata; ++i)
-          for (int j = 0; j < kStrata; ++j) {
-            const uint64_t h = (uint64_t(i) * kStrata + j) ^ (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50);
-            const double u1 = (i + hash_unit(h)) / kStrata, u2 = (j + hash_unit(h ^ 0xABCDEFull)) / kStrata;
-            const LobeSample s = ar::stack_sample(fx.table, fx.spec, p, frame, wo, Real2{Real(u1), Real(u2)}, TransportMode::Radiance);
-            if (!(s.pdf > Real(0))) continue;
-            const double cos_i = double(ar::to_local(frame, s.wi).z);
-            sum += double(s.f.v[0]) * cos_i / double(s.pdf);
-          }
-        const double e = sum / (double(kStrata) * kStrata);
-        worst_lo = std::fmin(worst_lo, e);
-        worst_hi = std::fmax(worst_hi, e);
-        std::printf("  roughness %.2f ior 1.50 mu_o %.2f  E = %.5f\n", rough, mu, e);
-        INFO("roughness=" << rough << " mu=" << mu << " E=" << e);
-        CHECK(e >= 0.99);
-        CHECK(e <= 1.002);
+        const StratifiedUniforms gen{kStrata, (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50), 0xABCDEFull};
+        const lc::Furnace f = lc::furnace(stack_lobe(fx, p, frame), local_dir(mu, 0.6), int64_t(kStrata) * kStrata, gen);
+        worst_lo = std::fmin(worst_lo, f.mean[0]);
+        worst_hi = std::fmax(worst_hi, f.mean[0]);
+        std::printf("  roughness %.2f ior 1.50 mu_o %.2f  E = %.5f\n", rough, mu, f.mean[0]);
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "roughness=%.2f mu=%.2f", rough, mu);
+        lc::check_band(tag, f, 0.99, 1.002);
       }
     std::printf("lobe_stack furnace: E in [%.5f, %.5f]\n", worst_lo, worst_hi);
   }
@@ -931,23 +953,15 @@ TEST_SUITE("gate") {
     constexpr int kStrata = 1024;
     std::printf("lobe_stack metal furnace: mean of f cos / pdf, %d samples per row, 4 lanes, band 0.99 <= E <= 1.002\n", kStrata * kStrata);
     const double roughs[3] = {0.25, 0.5, 1.0}, mus[5] = {0.05, 0.25, 0.5, 0.75, 1.0};
-    double sums[15][4] = {};
+    lc::Furnace rows[15];
     std::atomic<int> next{0};
     const auto worker = [&] {
       for (int row = next.fetch_add(1); row < 15; row = next.fetch_add(1)) {
         const double rough = roughs[row / 5], mu = mus[row % 5];
         OpenPBRParams p = white_params(rough);
         p.base_metalness = Real(1);
-        const Real3 wo = ar::to_world(frame, local_dir(mu, 0.6));
-        for (int i = 0; i < kStrata; ++i)
-          for (int j = 0; j < kStrata; ++j) {
-            const uint64_t h = (uint64_t(i) * kStrata + j) ^ (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50);
-            const double u1 = (i + hash_unit(h)) / kStrata, u2 = (j + hash_unit(h ^ 0x5A5A5Aull)) / kStrata;
-            const LobeSample s = ar::stack_sample(fx.table, fx.spec, p, frame, wo, Real2{Real(u1), Real(u2)}, TransportMode::Radiance);
-            if (!(s.pdf > Real(0))) continue;
-            const double w = double(ar::to_local(frame, s.wi).z) / double(s.pdf);
-            for (int l = 0; l < 4; ++l) sums[row][l] += double(s.f.v[l]) * w;
-          }
+        const StratifiedUniforms gen{kStrata, (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50), 0x5A5A5Aull};
+        rows[row] = lc::furnace(stack_lobe(fx, p, frame), local_dir(mu, 0.6), int64_t(kStrata) * kStrata, gen);
       }
     };
     std::vector<std::thread> pool;
@@ -958,14 +972,13 @@ TEST_SUITE("gate") {
     for (int row = 0; row < 15; ++row) {
       const double rough = roughs[row / 5], mu = mus[row % 5];
       for (int l = 0; l < 4; ++l) {
-        const double e = sums[row][l] / (double(kStrata) * kStrata);
-        worst_lo = std::fmin(worst_lo, e);
-        worst_hi = std::fmax(worst_hi, e);
-        if (l == 0) std::printf("  roughness %.2f mu_o %.2f  E = %.5f\n", rough, mu, e);
-        INFO("roughness=" << rough << " mu=" << mu << " lane=" << l << " E=" << e);
-        CHECK(e >= 0.99);
-        CHECK(e <= 1.002);
+        worst_lo = std::fmin(worst_lo, rows[row].mean[l]);
+        worst_hi = std::fmax(worst_hi, rows[row].mean[l]);
       }
+      std::printf("  roughness %.2f mu_o %.2f  E = %.5f\n", rough, mu, rows[row].mean[0]);
+      char tag[64];
+      std::snprintf(tag, sizeof tag, "roughness=%.2f mu=%.2f", rough, mu);
+      lc::check_band(tag, rows[row], 0.99, 1.002);
     }
     std::printf("lobe_stack metal furnace: E in [%.5f, %.5f]\n", worst_lo, worst_hi);
   }
@@ -983,29 +996,21 @@ TEST_SUITE("gate") {
         for (double mu : {0.05, 0.5, 1.0}) {
           const double iors[4] = {ior, ior, ior, ior};
           const OpenPBRParams p = make_params(kOnes, iors, 1.0, rough, 1.0, kOnes, 0.0, 1.0);
-          const Real3 wo = ar::to_world(frame, local_dir(mu, 0.6));
           bool clamped = false;
-          double sum = 0;
-          for (int i = 0; i < kStrata; ++i)
-            for (int j = 0; j < kStrata; ++j) {
-              const uint64_t h = (uint64_t(i) * kStrata + j) ^ (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50);
-              const double u1 = (i + hash_unit(h)) / kStrata, u2 = (j + hash_unit(h ^ 0x1234567ull)) / kStrata;
-              const LobeSample s = ar::stack_sample(fx.table, fx.spec, p, frame, wo, Real2{Real(u1), Real(u2)}, TransportMode::Radiance, &clamped);
-              if (!(s.pdf > Real(0))) continue;
-              sum += double(s.f.v[0]) * double(ar::to_local(frame, s.wi).z) / double(s.pdf);
-            }
-          const double e = sum / (double(kStrata) * kStrata);
-          std::printf("  ior %.2f roughness %.2f mu_o %.2f  E = %.5f  eta_clamped %d\n", ior, rough, mu, e, int(clamped));
-          INFO("ior=" << ior << " roughness=" << rough << " mu=" << mu << " E=" << e);
-          CHECK(e >= 0.99);
-          CHECK(e <= 1.002);
+          const StratifiedUniforms gen{kStrata, (uint64_t(rough * 100) << 40) ^ (uint64_t(mu * 100) << 50), 0x1234567ull};
+          const lc::Furnace f = lc::furnace(stack_lobe(fx, p, frame, &clamped), local_dir(mu, 0.6), int64_t(kStrata) * kStrata, gen);
+          std::printf("  ior %.2f roughness %.2f mu_o %.2f  E = %.5f  eta_clamped %d\n", ior, rough, mu, f.mean[0], int(clamped));
+          char tag[64];
+          std::snprintf(tag, sizeof tag, "ior=%.2f roughness=%.2f mu=%.2f", ior, rough, mu);
+          lc::check_band(tag, f, 0.99, 1.002);
           CHECK(clamped == (ior != 1.5));
         }
   }
 
-  // Chi-squared of the mixture sampler against stack_pdf over the hemisphere, in cells of equal
-  // cos(theta) bands times azimuth sectors (shading frame); expected counts integrate stack_pdf with a
-  // 32x32 midpoint rule per cell.
+  // Chi-squared of the mixture sampler against stack_pdf over the sphere (the hemisphere's cells of
+  // equal cos(theta) bands times azimuth sectors, in the shading frame); expected counts integrate
+  // stack_pdf with a 32x32 midpoint rule per cell. 0005 Verification 2: the integral of the pdf
+  // equals 1 minus the measured dead fraction (samples reflected below the horizon).
   static void chi2_mixture(double rough, double mu, double diff_rough, const char* name, double metalness = 0.0) {
     Fixture fx;
     const st::Run run = st::begin(name, st::gate_family());
@@ -1013,55 +1018,19 @@ TEST_SUITE("gate") {
     const double base[4] = {0.8, 0.8, 0.8, 0.8};
     OpenPBRParams p = make_params(kOnes, kIor15, 1.0, rough, 1.0, base, diff_rough, 1.0);
     p.base_metalness = Real(metalness);
-    const Real3 wo_l = local_dir(mu, 0.7);
-    double pdf_integral = 0.0, alive = 0.0, n_last = 0.0;  // of the last resolution run
-    const Real3 wo = ar::to_world(frame, wo_l);
-    auto gen = [&](int ires) {
-      const int nb = ires, ns = 2 * ires, cells = nb * ns;
-      const int n = 2000 * cells;
-      st::Histogram h;
-      h.observed.assign(cells, 0.0);
-      h.expected.assign(cells, 0.0);
-      constexpr int kSub = 32;
-      for (int b = 0; b < nb; ++b)
-        for (int s = 0; s < ns; ++s) {
-          double e = 0.0;
-          for (int a = 0; a < kSub; ++a) {
-            const double z = (b + (a + 0.5) / kSub) / nb;
-            for (int c = 0; c < kSub; ++c) {
-              const double phi = 2.0 * kPi * (s + (c + 0.5) / kSub) / ns;
-              e += double(ar::stack_pdf(fx.table, fx.spec, p, frame, wo, ar::to_world(frame, local_dir(z, phi)), TransportMode::Radiance));
-            }
-          }
-          h.expected[b * ns + s] = n * e / (kSub * kSub) * (1.0 / nb) * (2.0 * kPi / ns);
-        }
-      pdf_integral = 0.0, alive = 0.0, n_last = double(n);
-      for (double e : h.expected) pdf_integral += e / n;
-      for (int k = 0; k < n; ++k) {
-        const uint64_t key = run.seed ^ (uint64_t(ires) << 56) ^ uint64_t(k);
-        const LobeSample smp = ar::stack_sample(fx.table, fx.spec, p, frame, wo, Real2{Real(hash_unit(key)), Real(hash_unit(~key))}, TransportMode::Radiance);
-        if (smp.pdf == Real(0)) continue;  // lost below the horizon; the expected counts exclude it
-        const Real3 w = ar::to_local(frame, smp.wi);
-        double ph = std::atan2(double(w.y), double(w.x));
-        if (ph < 0) ph += 2.0 * kPi;
-        const int b = std::min(nb - 1, std::max(0, int(double(w.z) * nb)));
-        const int s = std::min(ns - 1, int(ph / (2.0 * kPi) * ns));
-        h.observed[b * ns + s] += 1.0;
-        alive += 1.0 / n;
-      }
-      return h;
+    lc::Chi2Opts o;
+    o.sub = 32;
+    o.samples_per_cell = 1000.0;  // the sphere has twice the cells of the hemisphere it used
+    o.uniform = [&run](int ires, uint64_t k) {
+      const uint64_t key = run.seed ^ (uint64_t(ires) << 56) ^ k;
+      return Real2{Real(hash_unit(key)), Real(hash_unit(~key))};
     };
-    const st::Chi2Result res = st::chi2_with_retry(run, gen, 8);
-    // 0005 Verification 2: the integral of the pdf over the hemisphere equals 1 minus the measured
-    // dead fraction (samples reflected below the horizon) within 1e-3, plus 4 binomial standard
-    // errors of that measured fraction.
-    const double se = std::sqrt(std::fmax(alive * (1.0 - alive), 0.0) / n_last);
-    std::printf("lobe_stack pdf integral roughness=%.2f mu=%.2f metalness=%.2f: %.5f, alive fraction %.5f\n", rough, mu, metalness,
-                pdf_integral, alive);
-    CHECK(std::fabs(pdf_integral - alive) < 1e-3 + 4.0 * se);
-    std::printf("lobe_stack chi2 roughness=%.2f mu=%.2f diffuse roughness=%.2f: chi2 %.1f dof %d p %.4f%s\n", rough, mu, diff_rough,
-                res.chi2, res.dof, res.p, res.retried ? " (retried at 16)" : "");
-    CHECK_MESSAGE(res.pass, res.message);
+    const lc::Chi2Sphere c = lc::chi2_sphere(run, stack_lobe(fx, p, frame), local_dir(mu, 0.7), o);
+    char tag[96];
+    std::snprintf(tag, sizeof tag, "lobe_stack pdf integral roughness=%.2f mu=%.2f metalness=%.2f", rough, mu, metalness);
+    lc::check_pdf_vs_dead(tag, c);
+    std::snprintf(tag, sizeof tag, "lobe_stack chi2 roughness=%.2f mu=%.2f diffuse roughness=%.2f", rough, mu, diff_rough);
+    lc::check_chi2(tag, c);
   }
 
   TEST_CASE("lobe_stack/chi2 mixture") {

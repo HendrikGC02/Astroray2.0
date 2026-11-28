@@ -14,10 +14,12 @@
 #include <cstdio>
 #include <vector>
 
+#include "common/lobe_checks.h"
 #include "common/stat.h"
 #include "material/lobes/eon.h"
 
 namespace st = astroray::stat;
+namespace lc = astroray::lobe_check;
 
 namespace {
 
@@ -47,40 +49,18 @@ EonParams make_params(double r) {
   return p;
 }
 
-Real3 dir_from(double z, double phi) {
-  const double s = std::sqrt(1.0 - z * z);
-  return Real3{Real(s * std::cos(phi)), Real(s * std::sin(phi)), Real(z)};
-}
+using lc::dir_from;
 
 bool rel_close(double got, double want, double tol) {
   return std::fabs(got - want) <= tol * std::fmax(std::fabs(want), 1e-30);
 }
 
-// splitmix64; the kernel sampler is not under test here.
-struct Rng {
-  uint64_t s;
-  double next() {
-    s += 0x9E3779B97F4A7C15ull;
-    uint64_t z = s;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z ^= z >> 31;
-    return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
-  }
-};
-
-// Integral of eon_pdf over the upper hemisphere, midpoint rule in (z, phi), which is
-// uniform in solid angle.
-double pdf_integral(const EonParams& p, Real3 wo, int nz, int nphi) {
-  double sum = 0.0;
-  for (int i = 0; i < nz; ++i) {
-    const double z = (i + 0.5) / nz;
-    for (int j = 0; j < nphi; ++j) {
-      const double phi = 2.0 * kPi * (j + 0.5) / nphi;
-      sum += double(ar::eon_pdf(p, wo, dir_from(z, phi), TransportMode::Radiance));
-    }
-  }
-  return sum * (1.0 / nz) * (2.0 * kPi / nphi);
+// The lobe as the harness sees it.
+auto lobe_of(const EonParams& p) {
+  return lc::make_lobe(
+      "lobe_eon", [p](Real3 wo, Real2 u) { return ar::eon_sample(p, wo, u, TransportMode::Radiance); },
+      [p](Real3 wo, Real3 wi) { return ar::eon_eval(p, wo, wi, TransportMode::Radiance); },
+      [p](Real3 wo, Real3 wi) { return ar::eon_pdf(p, wo, wi, TransportMode::Radiance); });
 }
 
 // Analytic EON albedo E_EON(rho, r, mu), Equation 28, rows r in {0, 0.5, 1}, columns
@@ -178,7 +158,7 @@ TEST_SUITE("fast") {
     for (double r : r_list)
       for (double mu : mu_list) {
         const Real3 wo = dir_from(mu, 0.9);
-        const double integral = pdf_integral(make_params(r), wo, 256, 512);
+        const double integral = lc::pdf_integral(lobe_of(make_params(r)), wo, lc::SolidAngle{256, 512});
         INFO("r=" << r << " mu=" << mu << " integral=" << integral);
         CHECK(integral <= 1.0 + 1e-3);
         CHECK(integral >= 1.0 - 1e-3);
@@ -272,32 +252,17 @@ TEST_SUITE("gate") {
       for (int mi = 0; mi < 5; ++mi) {
         const EonParams p = make_params(kRough[ri]);
         const Real3 wo = dir_from(kMu[mi], 0.4);
-        Rng rng{st::mix_bits(run.seed ^ uint64_t(ri * 5 + mi + 1))};
-        std::vector<double> w[4];
-        for (int n = 0; n < kN; ++n) {
-          const Real2 u{Real(rng.next()), Real(rng.next())};
-          const LobeSample s = ar::eon_sample(p, wo, u, TransportMode::Radiance);
-          for (int l = 0; l < 4; ++l)
-            w[l].push_back(s.pdf > Real(0) ? double(s.f.v[l]) * double(s.wi.z) / double(s.pdf) : 0.0);
-        }
-        for (int l = 0; l < 4; ++l) {
-          const double truth = kAlbedo[ri][mi][l];
-          if (kRough[ri] == 0.0) {
-            // Zero-variance estimator (cosine sampling of a Lambertian): the z test is
-            // meaningless, so require agreement at float precision.
-            double mean = 0.0;
-            for (double x : w[l]) mean += x;
-            mean /= kN;
-            std::printf("  r=%.2f mu=%.2f rho=%.1f  mean %.7f truth %.7f  error %+.2e (deterministic)\n",
-                        kRough[ri], kMu[mi], kRho[l], mean, truth, mean - truth);
-            CHECK(rel_close(mean, truth, 1e-6));
-            continue;
-          }
-          const st::EnergyResult res = st::energy_test(run, w[l], truth);
-          std::printf("  r=%.2f mu=%.2f rho=%.1f  mean %.7f truth %.7f  error %+.2e  se %.1e  z %+.2f\n",
-                      kRough[ri], kMu[mi], kRho[l], res.mean, truth, res.mean - truth, res.se, res.z);
-          CHECK_MESSAGE(res.pass, res.message);
-        }
+        const lc::Furnace f = lc::furnace(lobe_of(p), wo, kN, lc::RandomUniforms{lc::Rng{st::mix_bits(run.seed ^ uint64_t(ri * 5 + mi + 1))}}, true);
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "r=%.2f mu=%.2f", kRough[ri], kMu[mi]);
+        double truth[4];
+        for (int l = 0; l < 4; ++l) truth[l] = kAlbedo[ri][mi][l];
+        // r = 0 is a zero-variance estimator (cosine sampling of a Lambertian): the z test is
+        // meaningless, so require agreement at float precision.
+        if (kRough[ri] == 0.0)
+          lc::check_exact(tag, f, truth, 1e-6);
+        else
+          lc::check_energy(run, tag, f, truth);
       }
   }
 
@@ -309,46 +274,16 @@ TEST_SUITE("gate") {
     const Cfg cfgs[] = {{0.2, 0.3}, {0.5, 0.5}, {1.0, 0.05}, {1.0, 0.5}, {1.0, 0.95}};
     int ci = 0;
     for (const Cfg& cfg : cfgs) {
-      const EonParams p = make_params(cfg.r);
-      const Real3 wo = dir_from(cfg.mu, 0.7);
-      const uint64_t seed = st::mix_bits(run.seed ^ uint64_t(++ci));
-      // Cells: ires equal-area bands in z times 2 ires equal azimuth sectors. Expected counts are
-      // the pdf integrated per cell by a 12x12 midpoint rule.
-      auto gen = [&](int ires) {
-        const int nz = ires, nphi = 2 * ires;
-        const int cells = nz * nphi;
-        const int n = 2000 * cells;
-        st::Histogram h;
-        h.observed.assign(cells, 0.0);
-        h.expected.assign(cells, 0.0);
-        constexpr int kSub = 12;
-        for (int iz = 0; iz < nz; ++iz)
-          for (int ip = 0; ip < nphi; ++ip) {
-            double e = 0.0;
-            for (int a = 0; a < kSub; ++a)
-              for (int b = 0; b < kSub; ++b) {
-                const double z = (iz + (a + 0.5) / kSub) / nz;
-                const double phi = 2.0 * kPi * (ip + (b + 0.5) / kSub) / nphi;
-                e += double(ar::eon_pdf(p, wo, dir_from(z, phi), TransportMode::Radiance));
-              }
-            const double cell_area = (1.0 / nz) * (2.0 * kPi / nphi);
-            h.expected[iz * nphi + ip] = n * e / (kSub * kSub) * cell_area;
-          }
-        Rng rng{seed};
-        for (int k = 0; k < n; ++k) {
-          const LobeSample s = ar::eon_sample(p, wo, Real2{Real(rng.next()), Real(rng.next())}, TransportMode::Radiance);
-          double phi = std::atan2(double(s.wi.y), double(s.wi.x));
-          if (phi < 0) phi += 2.0 * kPi;
-          const int iz = std::min(nz - 1, int(double(s.wi.z) * nz));
-          const int ip = std::min(nphi - 1, int(phi / (2.0 * kPi) * nphi));
-          h.observed[iz * nphi + ip] += 1.0;
-        }
-        return h;
-      };
-      const st::Chi2Result res = st::chi2_with_retry(run, gen, 8);
-      std::printf("lobe_eon chi2 r=%.2f mu=%.2f: chi2 %.1f dof %d p %.4f%s\n", cfg.r, cfg.mu, res.chi2, res.dof,
-                  res.p, res.retried ? " (retried at 16)" : "");
-      CHECK_MESSAGE(res.pass, res.message);
+      // Cells: 2 ires bands equal in cos(theta) over the whole sphere (the lower half has no
+      // expected count and must stay empty) times 2 ires sectors; 12x12 midpoint per cell. Half the
+      // samples per cell of a hemisphere-only grid, so n is what it was.
+      lc::Chi2Opts o;
+      o.sub = 12;
+      o.samples_per_cell = 1000.0;
+      o.seed = st::mix_bits(run.seed ^ uint64_t(++ci));
+      char tag[64];
+      std::snprintf(tag, sizeof tag, "lobe_eon chi2 r=%.2f mu=%.2f", cfg.r, cfg.mu);
+      lc::check_chi2(tag, lc::chi2_sphere(run, lobe_of(make_params(cfg.r)), dir_from(cfg.mu, 0.7), o));
     }
   }
 }
