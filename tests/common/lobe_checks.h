@@ -63,16 +63,14 @@ AR_FN Spec lobe_agree_weight(const LobeSample& s) {
   return w;
 }
 
-AR_FN Spec lobe_agree_weight_ggx(const float* row) {
-  const LobeSample s = ggx_sample(lobe_agree_ggx_params(Real(row[5])), Real3{Real(row[0]), Real(row[1]), Real(row[2])},
-                                  Real2{Real(row[3]), Real(row[4])}, TransportMode::Radiance);
-  return lobe_agree_weight(s);
+AR_FN LobeSample lobe_agree_sample_ggx(const float* row) {
+  return ggx_sample(lobe_agree_ggx_params(Real(row[5])), Real3{Real(row[0]), Real(row[1]), Real(row[2])},
+                    Real2{Real(row[3]), Real(row[4])}, TransportMode::Radiance);
 }
 
-AR_FN Spec lobe_agree_weight_metal(const float* row) {
-  const LobeSample s = metal_sample(lobe_agree_metal_params(Real(row[5])), Real3{Real(row[0]), Real(row[1]), Real(row[2])},
-                                    Real2{Real(row[3]), Real(row[4])}, TransportMode::Radiance);
-  return lobe_agree_weight(s);
+AR_FN LobeSample lobe_agree_sample_metal(const float* row) {
+  return metal_sample(lobe_agree_metal_params(Real(row[5])), Real3{Real(row[0]), Real(row[1]), Real(row[2])},
+                      Real2{Real(row[3]), Real(row[4])}, TransportMode::Radiance);
 }
 
 AR_NS_END
@@ -91,7 +89,11 @@ AR_NS_END
 
 #include "common/stat.h"
 
+// The inline namespace keeps the float and double copies of an ar-f64 test file apart: members such as
+// RandomUniforms::operator() mangle without their return type and would otherwise be merged by the
+// linker (cf. core/real.h).
 namespace astroray::lobe_check {
+inline namespace AR_REAL_NS {
 
 namespace st = astroray::stat;
 using ar::LobeEval;
@@ -448,14 +450,15 @@ inline void check_pdf_vs_dead(const std::string& tag, const Chi2Sphere& c) {
 
 // ---- weight agreement (Verification 5) ---------------------------------------------------------
 
-// f cos / pdf of n samples, 4 lanes each, widened to double; sample_i(i) -> LobeSample.
+// f cos / pdf of n samples, 4 lanes each, widened to double; sample_i(i) -> LobeSample. The weight is
+// formed in Real by the function the CUDA module runs (lobe_agree_weight), so the reference and the
+// device differ only in the lobe's arithmetic, never in this step.
 template <class F>
 std::vector<double> weights(size_t n, F&& sample_i) {
   std::vector<double> out(4 * n, 0.0);
   for (size_t i = 0; i < n; ++i) {
-    const LobeSample s = sample_i(i);
-    if (s.pdf > Real(0))
-      for (int l = 0; l < 4; ++l) out[4 * i + l] = double(s.f.v[l]) * double(s.wi.z) / double(s.pdf);
+    const Spec w = ar::lobe_agree_weight(sample_i(i));
+    for (int l = 0; l < 4; ++l) out[4 * i + l] = double(w.v[l]);
   }
   return out;
 }
@@ -489,5 +492,6 @@ inline WeightError weight_p999(const std::vector<double>& got, const std::vector
   return r;
 }
 
+}  // namespace AR_REAL_NS
 }  // namespace astroray::lobe_check
 #endif
