@@ -16,10 +16,12 @@
 #include <cstdio>
 #include <vector>
 
+#include "common/lobe_checks.h"
 #include "common/stat.h"
 #include "material/lobes/ggx.h"
 
 namespace st = astroray::stat;
+namespace lc = astroray::lobe_check;
 
 namespace {
 
@@ -50,80 +52,25 @@ GgxParams make_params(double roughness, double weight) {
   return p;
 }
 
-Real3 dir_from(double z, double phi) {
-  const double s = std::sqrt(std::fmax(0.0, 1.0 - z * z));
-  return Real3{Real(s * std::cos(phi)), Real(s * std::sin(phi)), Real(z)};
-}
-
 bool rel_close(double got, double want, double tol) {
   return std::fabs(got - want) <= tol * std::fmax(std::fabs(want), 1e-30);
 }
 
-// splitmix64; the kernel sampler is not under test here.
-struct Rng {
-  uint64_t s;
-  double next() {
-    s += 0x9E3779B97F4A7C15ull;
-    uint64_t z = s;
-    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-    z ^= z >> 31;
-    return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
-  }
-};
+using lc::D3;
+using lc::Rng;
+using lc::cross3;
+using lc::dir_from;
+using lc::dot3;
+using lc::norm3;
+using lc::to_d3;
+using lc::to_real3;
 
-struct D3 {
-  double x, y, z;
-};
-D3 to_d3(Real3 v) { return D3{double(v.x), double(v.y), double(v.z)}; }
-double dot3(D3 a, D3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
-D3 cross3(D3 a, D3 b) { return D3{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
-D3 norm3(D3 a) {
-  const double l = std::sqrt(dot3(a, a));
-  return D3{a.x / l, a.y / l, a.z / l};
-}
-Real3 to_real3(D3 v) { return Real3{Real(v.x), Real(v.y), Real(v.z)}; }
-
-// Integral of ggx_pdf over wi. Change of variables wi = reflect(wo, m), dwi = 4 (wo.m) dm, then a
-// midpoint rule in (s, phi) with tan(theta_m) = alpha tan(pi s / 2), which resolves lobes down to
-// roughness 0.1 (alpha 0.01).
-double pdf_integral(const GgxParams& p, Real3 wo, int ns, int nphi) {
-  const double alpha = double(p.roughness) * double(p.roughness);
-  const D3 o = to_d3(wo);
-  double sum = 0.0;
-  for (int i = 0; i < ns; ++i) {
-    const double s = (i + 0.5) / ns;
-    const double t = std::tan(0.5 * kPi * s);
-    const double th = std::atan(alpha * t);
-    const double c = std::cos(0.5 * kPi * s);
-    const double dth = alpha / (c * c) * (0.5 * kPi) / (1.0 + alpha * alpha * t * t) / ns;
-    for (int j = 0; j < nphi; ++j) {
-      const double phi = 2.0 * kPi * (j + 0.5) / nphi;
-      const D3 m{std::sin(th) * std::cos(phi), std::sin(th) * std::sin(phi), std::cos(th)};
-      const double om = dot3(o, m);
-      if (om <= 0.0) continue;
-      const D3 wi{2 * om * m.x - o.x, 2 * om * m.y - o.y, 2 * om * m.z - o.z};
-      const double pdf = double(ar::ggx_pdf(p, wo, to_real3(wi), TransportMode::Radiance));
-      sum += pdf * 4.0 * om * std::sin(th) * dth * (2.0 * kPi / nphi);
-    }
-  }
-  return sum;
-}
-
-// Midpoint rule of f cos over the upper hemisphere, uniform in solid angle (z, phi).
-Spec albedo_quadrature(const GgxParams& p, Real3 wo, int nz, int nphi) {
-  double acc[4] = {0, 0, 0, 0};
-  for (int i = 0; i < nz; ++i) {
-    const double z = (i + 0.5) / nz;
-    for (int j = 0; j < nphi; ++j) {
-      const double phi = 2.0 * kPi * (j + 0.5) / nphi;
-      const LobeEval e = ar::ggx_eval(p, wo, dir_from(z, phi), TransportMode::Radiance);
-      for (int l = 0; l < 4; ++l) acc[l] += double(e.f.v[l]) * z;
-    }
-  }
-  Spec out;
-  for (int l = 0; l < 4; ++l) out.v[l] = Real(acc[l] / nz * (2.0 * kPi / nphi));
-  return out;
+// The lobe as the harness sees it.
+auto lobe_of(const GgxParams& p) {
+  return lc::make_lobe(
+      [p](Real3 wo, Real2 u, Real) { return ar::ggx_sample(p, wo, u, TransportMode::Radiance); },
+      [p](Real3 wo, Real3 wi) { return ar::ggx_eval(p, wo, wi, TransportMode::Radiance); },
+      [p](Real3 wo, Real3 wi) { return ar::ggx_pdf(p, wo, wi, TransportMode::Radiance); });
 }
 
 }  // namespace
@@ -256,7 +203,8 @@ TEST_SUITE("fast") {
   static void check_pdf_integral(double roughness, const double (&want)[3]) {
     const double mus[3] = {0.9, 0.5, 0.1};
     for (int k = 0; k < 3; ++k) {
-      const double integral = pdf_integral(make_params(roughness, 1.0), dir_from(mus[k], 0.9), 2000, 180);
+      const double integral = lc::pdf_integral(lobe_of(make_params(roughness, 1.0)), dir_from(mus[k], 0.9),
+                                               lc::HalfVector{roughness * roughness, 2000, 180, true});
       INFO("roughness=" << roughness << " mu=" << mus[k] << " integral=" << integral);
       CHECK(integral <= 1.0 + 1e-3);
       CHECK(std::fabs(integral - want[k]) <= 1e-3);
@@ -434,8 +382,9 @@ TEST_SUITE("fast") {
     const Row rows[] = {{0.5, 1.0, 0.5, {0.03922834356317084, 0.060208889762190514, 0.055545360723600244, 0.0492027221642209}},
                         {1.0, 0.6, 0.3, {0.01304346491887492, 0.021374390867751787, 0.02066809566552088, 0.011271744271409789}}};
     for (const Row& row : rows) {
-      const Spec a = albedo_quadrature(make_params(row.roughness, row.weight), dir_from(row.mu, 0.4), 300, 600);
-      for (int l = 0; l < 4; ++l) CHECK(rel_close(double(a.v[l]), row.want[l], kF32 ? 1e-4 : 1e-8));
+      double a[4];
+      lc::albedo(lobe_of(make_params(row.roughness, row.weight)), dir_from(row.mu, 0.4), lc::SolidAngle{300, 600}, a);
+      for (int l = 0; l < 4; ++l) CHECK(rel_close(a[l], row.want[l], kF32 ? 1e-4 : 1e-8));
     }
   }
 }
@@ -455,85 +404,33 @@ TEST_SUITE("gate") {
       for (int mi = 0; mi < 3; ++mi) {
         const GgxParams p = make_params(r_list[ri], w_list[ri]);
         const Real3 wo = dir_from(mu_list[mi], 0.4);
-        const Spec truth = albedo_quadrature(p, wo, 512, 1024);
-        Rng rng{st::mix_bits(run.seed ^ uint64_t(++ci))};
-        std::vector<double> w[4];
-        for (int n = 0; n < kN; ++n) {
-          const LobeSample s = ar::ggx_sample(p, wo, Real2{Real(rng.next()), Real(rng.next())}, TransportMode::Radiance);
-          for (int l = 0; l < 4; ++l)
-            w[l].push_back(s.pdf > Real(0) ? double(s.f.v[l]) * double(s.wi.z) / double(s.pdf) : 0.0);
-        }
-        for (int l = 0; l < 4; ++l) {
-          const st::EnergyResult res = st::energy_test(run, w[l], double(truth.v[l]));
-          std::printf("  r=%.2f xi=%.1f mu=%.2f lane %d  mean %.7f truth %.7f  error %+.2e  se %.1e  z %+.2f\n", r_list[ri],
-                      w_list[ri], mu_list[mi], l, res.mean, double(truth.v[l]), res.mean - double(truth.v[l]), res.se, res.z);
-          CHECK_MESSAGE(res.pass, res.message);
-        }
+        const auto lobe = lobe_of(p);
+        double truth[4];
+        lc::albedo(lobe, wo, lc::SolidAngle{512, 1024}, truth);
+        const lc::Furnace f = lc::furnace(lobe, wo, kN, lc::RandomUniforms{Rng{st::mix_bits(run.seed ^ uint64_t(++ci))}}, true);
+        char tag[64];
+        std::snprintf(tag, sizeof tag, "r=%.2f xi=%.1f mu=%.2f", r_list[ri], w_list[ri], mu_list[mi]);
+        lc::check_energy(run, tag, f, truth);
       }
   }
 
   // Chi-squared of sampled directions against the pdf, in cells centred on the mirror direction:
-  // bands of angle from it (log spaced from alpha / 2 to pi) times azimuth sectors. Expected
-  // counts integrate ggx_pdf over each cell with a 48x48 midpoint rule in (angle, azimuth).
+  // bands of angle from it (log spaced from alpha / 2 to pi) times azimuth sectors (the harness's
+  // chi2_sphere, 48x48 midpoint per cell).
   static void chi2_roughness(double roughness, const char* name) {
     const st::Run run = st::begin(name, st::gate_family());
-    const double alpha = roughness * roughness;
     const double mus[3] = {0.3, 0.6, 0.95};
     int ci = 0;
     for (double mu : mus) {
-      const GgxParams p = make_params(roughness, 1.0);
-      const D3 wo = to_d3(dir_from(mu, 0.7));
-      const D3 mir = norm3(D3{-wo.x, -wo.y, wo.z});
-      const D3 e1 = norm3(cross3(D3{0, 0, 1}, mir));
-      const D3 e2 = cross3(mir, e1);
-      const uint64_t seed = st::mix_bits(run.seed ^ uint64_t(++ci));
-      auto gen = [&](int ires) {
-        const int nb = ires, ns = 2 * ires;
-        const int cells = nb * ns;
-        const int n = 2000 * cells;
-        const double lo = std::fmin(alpha * 0.5, kPi / 4);
-        std::vector<double> edge(nb + 1);
-        edge[0] = 0.0;
-        for (int k = 1; k <= nb; ++k) edge[k] = kPi * std::exp(std::log(lo / kPi) * double(nb - k) / double(nb - 1));
-        st::Histogram h;
-        h.observed.assign(cells, 0.0);
-        h.expected.assign(cells, 0.0);
-        constexpr int kSub = 48;
-        for (int b = 0; b < nb; ++b)
-          for (int s = 0; s < ns; ++s) {
-            double e = 0.0;
-            for (int a = 0; a < kSub; ++a) {
-              const double th = edge[b] + (edge[b + 1] - edge[b]) * (a + 0.5) / kSub;
-              for (int c = 0; c < kSub; ++c) {
-                const double ph = 2.0 * kPi * (s + (c + 0.5) / kSub) / ns;
-                const double st_ = std::sin(th), ct = std::cos(th), cp = std::cos(ph), sp = std::sin(ph);
-                const D3 wi{ct * mir.x + st_ * (cp * e1.x + sp * e2.x), ct * mir.y + st_ * (cp * e1.y + sp * e2.y),
-                            ct * mir.z + st_ * (cp * e1.z + sp * e2.z)};
-                e += double(ar::ggx_pdf(p, to_real3(wo), to_real3(wi), TransportMode::Radiance)) * st_ *
-                     (edge[b + 1] - edge[b]) * (2.0 * kPi / ns);
-              }
-            }
-            h.expected[b * ns + s] = n * e / (kSub * kSub);
-          }
-        Rng rng{seed};
-        for (int k = 0; k < n; ++k) {
-          const LobeSample smp = ar::ggx_sample(p, to_real3(wo), Real2{Real(rng.next()), Real(rng.next())}, TransportMode::Radiance);
-          if (smp.pdf == Real(0)) continue;  // lost below the horizon; the expected counts already exclude it
-          const D3 w = to_d3(smp.wi);
-          const double th = std::acos(std::fmin(1.0, std::fmax(-1.0, dot3(w, mir))));
-          double ph = std::atan2(dot3(w, e2), dot3(w, e1));
-          if (ph < 0) ph += 2.0 * kPi;
-          int b = int(std::upper_bound(edge.begin(), edge.end(), th) - edge.begin()) - 1;
-          b = std::min(nb - 1, std::max(0, b));
-          const int s = std::min(ns - 1, int(ph / (2.0 * kPi) * ns));
-          h.observed[b * ns + s] += 1.0;
-        }
-        return h;
-      };
-      const st::Chi2Result res = st::chi2_with_retry(run, gen, 8);
-      std::printf("lobe_ggx chi2 roughness=%.2f mu=%.2f: chi2 %.1f dof %d p %.4f%s\n", roughness, mu, res.chi2, res.dof, res.p,
-                  res.retried ? " (retried at 16)" : "");
-      CHECK_MESSAGE(res.pass, res.message);
+      const Real3 wo = dir_from(mu, 0.7);
+      lc::Chi2Opts o;
+      o.axis = lc::mirror_axis(wo);
+      o.lo = std::fmin(roughness * roughness * 0.5, lc::kPi / 4);
+      o.sub = 48;
+      o.seed = st::mix_bits(run.seed ^ uint64_t(++ci));
+      char tag[64];
+      std::snprintf(tag, sizeof tag, "lobe_ggx chi2 roughness=%.2f mu=%.2f", roughness, mu);
+      lc::check_chi2(tag, lc::chi2_sphere(run, lobe_of(make_params(roughness, 1.0)), wo, o));
     }
   }
 
