@@ -88,7 +88,7 @@ st::Chi2Result chi2_of(const st::Run& run, const Lambert& fault, uint64_t seed) 
 }  // namespace
 
 TEST_SUITE("fast") {
-  TEST_CASE("lobe_harness/furnace, pdf integral and weights reject what is wrong") {
+  TEST_CASE("lobe_harness/furnace band rejects an energy loss and a non-finite pdf") {
     constexpr int64_t kN = 20000;
     const auto gen = [] { return lc::RandomUniforms{lc::Rng{7}}; };
     // The right lobe: E = rho, in the band of Verification 1 around its albedo.
@@ -97,12 +97,6 @@ TEST_SUITE("fast") {
     // 2 % of the energy lost: outside that band on every lane.
     const lc::Furnace lossy = lc::furnace(lobe_of({1.0, 0.0, 0.98}), kWo, kN, gen());
     CHECK(!lc::in_band(lossy, kRho * 0.99, kRho * 1.002));
-    // The sampler's own pdf is right but eval's is 2 % high: the weights f cos / pdf of sample and
-    // the pdf integral disagree; the integral is 1.02 against 1 and is outside 1e-3.
-    const double ok = lc::pdf_integral(lobe_of({}), kWo, lc::SolidAngle{64, 128});
-    const double high = lc::pdf_integral(lobe_of({1.02, 0.0, 1.0}), kWo, lc::SolidAngle{64, 128});
-    CHECK(std::fabs(ok - 1.0) < 1e-3);
-    CHECK(std::fabs(high - 1.0) > 1e-2);
     // A non-finite pdf is never skipped: the mean is NaN, outside every band.
     const auto nan_lobe = lc::make_lobe(
         "nan", [](Real3, Real2) { LobeSample s{}; s.pdf = Real(std::nan("")); s.wi = Real3{Real(0), Real(0), Real(1)}; return s; },
@@ -110,13 +104,40 @@ TEST_SUITE("fast") {
     const lc::Furnace bad = lc::furnace(nan_lobe, kWo, 16, gen());
     CHECK(bad.nonfinite == 16);
     CHECK(!lc::in_band(bad, 0.0, 2.0));
-    // Weight agreement: identical lists give 0; a 2e-4 relative error is above the 1e-4 limit of
-    // Verification 5 and shows in the p99.9 (not only the max).
+  }
+
+  TEST_CASE("lobe_harness/pdf integral against the dead fraction") {
+    // eval's density 2 % high: the integral is 1.02 against 1 and is outside 1e-3.
+    const double ok = lc::pdf_integral(lobe_of({}), kWo, lc::SolidAngle{64, 128});
+    const double high = lc::pdf_integral(lobe_of({1.02, 0.0, 1.0}), kWo, lc::SolidAngle{64, 128});
+    CHECK(std::fabs(ok - 1.0) < 1e-3);
+    CHECK(std::fabs(high - 1.0) > 1e-2);
+    // The comparison with the dead fraction of Verification 2: 1 minus the dead fraction, within 1e-3
+    // plus 4 binomial standard errors.
+    lc::Chi2Sphere c;
+    c.n = 1e6;
+    c.alive = 0.9;
+    c.pdf_integral = 0.9005;
+    CHECK(lc::pdf_matches_alive(c));
+    c.pdf_integral = 0.9 + 1.2e-3 + 4.0 * std::sqrt(0.9 * 0.1 / 1e6);
+    CHECK(!lc::pdf_matches_alive(c));
+    c.pdf_integral = 0.918;
+    CHECK(!lc::pdf_matches_alive(c));
+  }
+
+  TEST_CASE("lobe_harness/weight p99.9 against a reference") {
+    // Identical lists give 0; a 2e-4 relative error is above the 1e-4 limit of Verification 5 and
+    // shows in the p99.9 (not only the max); one outlier in a thousand does not.
     std::vector<double> ref(4 * 2000, 0.5), off(4 * 2000, 0.5 * (1.0 + 2e-4));
     CHECK(lc::weight_p999(ref, ref).p999 == 0.0);
     const lc::WeightError e = lc::weight_p999(off, ref);
     CHECK(e.p999 > 1e-4);
     CHECK(e.p999 < 3e-4);
+    std::vector<double> one_bad = ref;
+    one_bad[0] = 5.0;
+    const lc::WeightError o = lc::weight_p999(one_bad, ref);
+    CHECK(o.max > 1.0);
+    CHECK(o.p999 == 0.0);
   }
 }
 
