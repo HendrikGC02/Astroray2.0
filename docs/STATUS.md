@@ -5,8 +5,8 @@ Overwritten by the lead only. Live facts (branches, PRs, last gate) come from `t
 ## Current milestone
 M2 "Lobes, shadows and media" (docs/PLAN-M2.md: six slices, the `shade_surface` spine, the kernel-split decision of
 task 248). Slice 0 is open: order and batches in tasks/README.md, runbook and handover in docs/LEAD.md, items
-without a task in docs/BACKLOG.md. Landed in M2 so far: 238, 239, 242, 244, 267, 268; 271 by lead commit. Written and not dispatched: 240, 241,
-243-266 (scope-checked and critiqued by the eighth lead) and 269, 270, 272 (ninth lead: the second machine and the
+without a task in docs/BACKLOG.md. Landed in M2 so far: 238, 239, 242, 244, 267, 268, 272; 271 by lead commit. Written and not dispatched: 240, 241,
+243-266 (scope-checked and critiqued by the eighth lead) and 269, 270 (ninth lead: the second machine and the
 M1b retrospective's open recommendations; pre-flighted, 269, 270, 272 revised after the Opus critique; rulings 117, 118).
 M1b "First light" closed 2026-11-28 (owner decision 47): the owner looked at the gallery and report (25 images;
 grating orders, OIDN before and after, metal edge colour) and approved all of it. Accepted as measured: B-19 idle
@@ -37,8 +37,8 @@ and the PROVISIONAL rulings 94, 100, 109, 110, 112, 114 under the owner's delega
   close with `ah_record` on.
 - The full-scope proxy `ar_probe_m1` is over 0002 D10 (128 / 528 B / 198 / 344 B): the layered lobes do not fit
   the fused kernel as built. Task 248 measures the arrangements; the spine holds at 262 until its table is ruled.
-- B-10: 20 min enforced by task 272 (740-855 s quiet today). Below sm_120 the kernels compile far over 0002 D10 (267: sm_89
-  `k_shade_surface` 1,152 B stack, 76 / 124 B spills): laptop pass times are indicative only, 248 is confirmed on the desktop.
+- B-10 is enforced at 20 min (272): `check full` reads 731 s warm and 1,155 s with cold denoise references, 45 s under
+  the limit. Below sm_120 the kernels compile far over 0002 D10 (267): laptop pass times are indicative only.
 - Silent wrong result, unfixed (rule 5): a missing image renders magenta with only a warning, so comparisons pass when
   render and reference miss the same asset (BACKLOG; 245 and 246 remove the worktree cause; the loud failure has no task: 271).
 
