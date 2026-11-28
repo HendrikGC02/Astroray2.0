@@ -209,6 +209,44 @@ Exit-LandRunning
   Check 'two history lines' ($lines.Count -eq 2)
   $last = Get-LandingLastGate $main
   Check 'the previous landing is the last line' ($last.task -eq 7 -and $last.gate_s -eq 43.0)
+  # A refused, a failed and a merge_finished line follow: none is a landing, so the "gate against task N" line still
+  # reads task 7; a dry-run line is no history for the export.
+  Add-LandingHistory $main ([ordered]@{ task = 8; date = '2026-11-29T01:00:00'; mode = 'submit'; outcome = 'refused'; step = 'gate'; cause = 'gate'; machine = 'm'; elapsed_s = 9.5 })
+  Add-LandingHistory $main ([ordered]@{ task = 8; date = '2026-11-29T02:00:00'; mode = 'submit'; outcome = 'failed'; step = 'perf'; cause = 'perf'; machine = 'm'; elapsed_s = 19.5 })
+  Add-LandingHistory $main ([ordered]@{ task = 7; date = '2026-11-29T03:00:00'; mode = 'merge'; outcome = 'merge_finished'; step = 'merge'; machine = 'm'; elapsed_s = 2.5 })
+  Add-LandingHistory $main ([ordered]@{ task = 9; date = '2026-11-29T04:00:00'; mode = 'prepare'; outcome = 'refused'; step = 'tree'; cause = 'tree'; dry_run = $true })
+  $last = Get-LandingLastGate $main
+  Check 'refused, failed and merge_finished lines are not the previous landing' ($last.task -eq 7 -and $last.gate_s -eq 43.0 -and -not $last.outcome) $last
+  $liveHist = Join-Path $main 'out/land/history.jsonl'
+  Check 'the writer keeps outcome, step and cause as given' (@(Get-Content $liveHist | Where-Object { $_ -match '"outcome":"failed","step":"perf","cause":"perf"' }).Count -eq 1)
+
+  # history-export: the live lines the tracked file lacks, in order, exact-line dedupe, no dry-run line; a second
+  # run adds nothing; ASTRORAY_LAND_HISTORY moves the live file (tests never write the real one).
+  $tracked = Join-Path $tmp 'tracked.jsonl'
+  [IO.File]::WriteAllText($tracked, ((Get-Content $liveHist)[0] + "`n"), [Text.UTF8Encoding]::new($false))
+  $added = Export-LandingHistory $liveHist $tracked
+  $tl = @(Get-Content $tracked)
+  Check 'export adds the 4 live lines the tracked file lacks (not the dry-run one)' ($added -eq 4 -and $tl.Count -eq 5) $tl
+  Check 'export keeps file order' (($tl -join "`n") -eq ((@(Get-Content $liveHist | Where-Object { $_ -notmatch 'dry_run' })) -join "`n"))
+  Check 'a second export adds nothing' ((Export-LandingHistory $liveHist $tracked) -eq 0 -and @(Get-Content $tracked).Count -eq 5)
+  $env:ASTRORAY_LAND_HISTORY = Join-Path $tmp 'override/h.jsonl'
+  try {
+    Add-LandingHistory $main ([ordered]@{ task = 1; outcome = 'refused'; step = 'tree' })
+    Check 'ASTRORAY_LAND_HISTORY redirects the write' ((Test-Path $env:ASTRORAY_LAND_HISTORY) -and @(Get-Content $liveHist).Count -eq 6)
+  } finally { Remove-Item Env:ASTRORAY_LAND_HISTORY }
+  # gate_table.py counts a refused or failed line as one red gate run only at the gate step; merged lines keep their rule.
+  $gh = Join-Path $tmp 'gate_hist.jsonl'
+  $gl = @(
+    '{"task":1,"date":"2026-01-01T00:00:00","verdict":"PASS","attempts":1}',
+    '{"task":2,"date":"2026-01-02T00:00:00","verdict":"PASS","attempts":2}',
+    '{"task":3,"date":"2026-01-03T00:00:00","outcome":"refused","step":"gate"}',
+    '{"task":4,"date":"2026-01-04T00:00:00","outcome":"failed","step":"perf"}',
+    '{"task":5,"date":"2026-01-05T00:00:00","outcome":"merge_finished","step":"merge"}',
+    '{"task":6,"date":"2026-01-06T00:00:00","outcome":"refused","step":"gate","dry_run":true}')
+  [IO.File]::WriteAllText($gh, (($gl -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+  . (Join-Path $root 'tools/lib/python.ps1')
+  $gr = @(& (Get-ArPython) -I -c "import sys; sys.path.insert(0, sys.argv[1]); import gate_table; print([r for _, r in gate_table.read_history(sys.argv[2])])" (Join-Path $root 'tools') $gh 2>&1 | ForEach-Object { "$_" })
+  Check 'gate_table reds: merged by its rule, refused at gate red, other steps and merge_finished and dry runs skipped' ($gr[-1] -eq '[False, True, True]') $gr
 
   # Wait-LandRunning (run by a child started above): past ASTRORAY_LAND_QUEUE_TIMEOUT_S it fails loudly, naming the
   # limit, and it has not taken the marker; it returns only once the owner is gone, and then the marker is its own:
