@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# tools/land.ps1 prepare|merge NNN [-DryRun]   |   submit NNN PASS|SKIP [-Title t] [-Evidence text] [-CiDeadlineMin 45] [-Queue] [-DryRun]   (lead only)
+# tools/land.ps1 history-export   |   prepare|merge NNN [-DryRun]   |   submit NNN PASS|SKIP [-Title t] [-Evidence text] [-CiDeadlineMin 45] [-Queue] [-DryRun]   (lead only)
 # Ref: docs/decisions/0009-build-test-process.md d25 (gate status), d26 (landing), d28 (task and canary format).
 # prepare (in the task worktree): refusals (another land.ps1 running, out/bin/astroray_core.dll held), branch and tree
 #   checks, rebase on origin/main, deletion commit and push (submit also opens or reuses the PR, so hosted ci runs
@@ -15,15 +15,15 @@
 #   (lib/landing.ps1; a leftover is printed as LEFTOVER and never fails the landing).
 # submit: prepare (the PR opens right after the push), post the verdict (and evidence) comments, wait for hosted `ci`
 #   on that sha (it has run since the push; ci_wait_s is what is left after the gate), merge; main moved ("re-run prepare") repeats everything, at most 3 attempts. One timing line per landing goes to
-#   out/land/history.jsonl of the main checkout. A failed ci run is a FAIL with its URL and never rerun here.
+#   out/land/history.jsonl of the main checkout (ASTRORAY_LAND_HISTORY names another file), and so does every refusal, failure and `merge` finish: outcome, step, cause (Write-LandOutcome); `history-export` appends the lines the tracked docs/retro/land-history-<machine id>.jsonl lacks. A failed ci run is a FAIL with its URL and never rerun here.
 # -Queue (prepare, submit): wait for the land.ps1 that is running instead of refusing (at most ASTRORAY_LAND_QUEUE_TIMEOUT_S,
 #   default 3 h, then FAIL); the wait is in lock_wait_s. merge refuses it.
 # -DryRun: no push, no gh call, no commit, no gate run; prints what would happen (fixture test).
 # The gate is `check gate -Landing` (task 030): it holds the fast window for the whole tier, so builds of other
 # worktrees wait while a landing is gated (0009 d8). Its last summary line is the status description.
 param(
-  [Parameter(Mandatory, Position = 0)][ValidateSet('prepare', 'merge', 'submit')][string]$Mode,
-  [Parameter(Mandatory, Position = 1)][ValidatePattern('^\d{3}$')][string]$Number,
+  [Parameter(Mandatory, Position = 0)][ValidateSet('prepare', 'merge', 'submit', 'history-export')][string]$Mode,
+  [Parameter(Position = 1)][ValidatePattern('^\d{3}$')][string]$Number = '',
   [Parameter(Position = 2)][string]$Verdict = '',
   [string]$Title = '',
   [string]$Evidence = '',
@@ -34,6 +34,7 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib/canary.ps1')
 . (Join-Path $PSScriptRoot 'lib/landing.ps1')
+. (Join-Path $PSScriptRoot 'lib/machine.ps1')
 $root = (Resolve-Path ((& git rev-parse --show-toplevel).Trim())).Path
 Set-Location $root
 $mainCheckout = Get-LandingMain $root
@@ -110,8 +111,34 @@ function Restore-OriginLand {
   }
   Write-Host "LEFTOVER: origin $b still carries the (land) commit $c1; fix: $fix"
 }
-function Refuse([string]$why) { Undo-LandCommit; Write-Host "REFUSE land: $why"; exit 1 }
-function Fail([string]$why) { Write-Host "FAIL land: $why"; Undo-LandCommit; exit 1 }
+# Every way this script ends without a merge or a finish leaves one history line (outcome, step, cause), so
+# refusals are data, not ledger prose. The cause comes from the step unless the caller names it.
+$script:LandClock = [Diagnostics.Stopwatch]::StartNew()
+$script:LandDone = $false      # a merged or merge_finished line is written: nothing after it adds a failed one
+$script:MergeSha = $null
+$script:LandCauseOf = @{ prepare = 'tree'; rebase = 'rebase'; scenes = 'scenes'; canary = 'canary'; build = 'build'; blender = 'suite'
+  gate = 'gate'; perf = 'perf'; status = 'status'; ci = 'ci'; review = 'review'; merge = 'merge' }
+function Write-LandOutcome([string]$Outcome, [string]$Cause = '', $Extra = $null) {
+  # A history write that fails warns and never changes the exit code. history-export has no task and writes no line.
+  if ($Mode -eq 'history-export' -or -not $Number) { return }
+  # Set first: a failed write or a throw after a merge must not add a `failed` line for a merged landing.
+  if ($Outcome -in 'merged', 'merge_finished') { $script:LandDone = $true }
+  try {
+    $step = $script:LandStep
+    if (-not $Cause -and $Outcome -in 'refused', 'failed') { $Cause = $script:LandCauseOf[$step] }
+    $rec = [ordered]@{ task = [int]$Number; date = (Get-Date -Format 's'); mode = $Mode; outcome = $Outcome; step = $step }
+    $sha = if ($script:MergeSha) { $script:MergeSha } else { $script:LandSha }
+    if ($sha) { $rec['sha'] = $sha }
+    if ($Cause) { $rec['cause'] = $Cause }
+    $rec['machine'] = Get-ArMachineId
+    $rec['elapsed_s'] = [math]::Round($script:LandClock.Elapsed.TotalSeconds, 1)
+    if ($DryRun) { $rec['dry_run'] = $true }
+    if ($Extra) { foreach ($k in $Extra.Keys) { $rec[$k] = $Extra[$k] } }
+    Add-LandingHistory $mainCheckout $rec
+  } catch { Write-Host "WARN land: history line not written: $($_.Exception.Message)" }
+}
+function Refuse([string]$why, [string]$cause = '') { Undo-LandCommit; Write-Host "REFUSE land: $why"; Write-LandOutcome 'refused' $cause; exit 1 }
+function Fail([string]$why, [string]$cause = '') { Write-Host "FAIL land: $why"; Undo-LandCommit; Write-LandOutcome 'failed' $cause; exit 1 }
 function GitX {
   $o = & git @args 2>&1 | ForEach-Object { "$_" }
   if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed: $($o -join ' ')" }
@@ -137,9 +164,9 @@ function Assert-Idle {
   # process holding it is not another land.ps1, so there is nothing to queue behind.
   $run = $null
   if ($Queue) { Wait-QueuedLand } else { $run = Enter-LandRunning $root }
-  if ($run) { Refuse "another land.ps1 is running ($run)" }
+  if ($run) { Refuse "another land.ps1 is running ($run)" 'busy' }
   $holder = Find-DllHolder $root
-  if ($holder) { Refuse "out/bin/astroray_core.dll is loaded by $holder; close it (nothing is killed here)" }
+  if ($holder) { Refuse "out/bin/astroray_core.dll is loaded by $holder; close it (nothing is killed here)" 'busy' }
 }
 
 function Invoke-Scenes {
@@ -152,9 +179,10 @@ function Invoke-Scenes {
 }
 
 function Invoke-Prepare {
+  $script:LandStep = 'prepare'   # a re-prepare starts over; the last step of the attempt before is not this one's
   $branch = (GitX branch --show-current)
-  if ($branch -notmatch "^task/$Number-") { Refuse "branch '$branch' is not task/$Number-*" }
-  if ((GitX status --porcelain)) { Refuse 'working tree is not clean' }
+  if ($branch -notmatch "^task/$Number-") { Refuse "branch '$branch' is not task/$Number-*" 'tree' }
+  if ((GitX status --porcelain)) { Refuse 'working tree is not clean' 'tree' }
   $null = GitX fetch origin
   # A re-prepare (main moved after a first prepare) first drops this script's own
   # task-file deletion commit, so the canary and the task file are back for the checks.
@@ -176,6 +204,9 @@ function Invoke-Prepare {
       Refuse "rebase on origin/main conflicts in: $files; resolve by hand"
     }
   }
+  # The branch's own first commit (author date survives the rebase), for the first-commit-to-merge hours.
+  $script:FirstCommit = "$(@(& git log origin/main..HEAD --reverse --format=%aI 2>$null) | Select-Object -First 1)".Trim()
+  $script:LandStep = 'prepare'
 
   $taskFile = @(Get-ChildItem (Join-Path $root 'tasks') -Filter "$Number-*.md")
   if ($taskFile.Count -ne 1) { Refuse "expected one tasks/$Number-*.md, found $($taskFile.Count)" }
@@ -184,6 +215,7 @@ function Invoke-Prepare {
   $script:TaskTitle = $title
   $script:TaskLook = Get-TaskField $taskText 'Look at:'
   $names = @(GitX diff --name-only origin/main HEAD)
+  $script:LandStep = 'canary'   # the patch checks below refuse as canary
   # A header under tests/ that defines no test case (e.g. the precompiled header) is
   # support code, not a test; every other changed file under tests/ needs the canary.
   $testsChanged = @($names | Where-Object {
@@ -233,6 +265,7 @@ function Invoke-Prepare {
     if ($cr.Problems.Count) {
       $cr.Problems | ForEach-Object { Write-Host "REFUSE land: $_" }
       Undo-LandCommit
+      Write-LandOutcome 'refused'
       exit 1
     }
   } else {
@@ -248,6 +281,7 @@ function Invoke-Prepare {
   if ((Test-Path $patch) -and $cr.Targets) { $rebuild += @($cr.Targets) }
   if ($blenderDiff) { $rebuild += 'all' }
   if ($rebuild -contains 'all') { $rebuild = @('all') } else { $rebuild = @($rebuild | Select-Object -Unique) }
+  $script:LandStep = 'build'
   foreach ($t in $rebuild) {
     & pwsh -NoProfile -File (Join-Path $root 'tools/build.ps1') -Target $t 2>&1 | Select-Object -Last 2 | ForEach-Object { Write-Host $_ }
     if ($LASTEXITCODE -ne 0) { Refuse "build of '$t' before the gate failed" }
@@ -323,11 +357,14 @@ function Invoke-Prepare {
   }
   if ($desc -match 'waited ([\d.]+) s') { $script:LandTimes['lock_wait_s'] += [double]$Matches[1] }
   if ($desc.Length -gt 140) { $desc = $desc.Substring(0, 140) }
+  # What fails from here is not the gate's: the status post, then (submit) the verdict comments. A red gate keeps its step.
+  $gateStep = $script:LandStep
+  $script:LandStep = 'status'
   Set-Content -Path (Join-Path $dir 'gate.json') -Value (@{ sha = $sha; state = $state; description = $desc } | ConvertTo-Json)
   # GhX retries a 5xx first; a post that still fails is a failure after the commit like any other (undone).
   try { $null = GhX api "repos/{owner}/{repo}/statuses/$sha" -f "state=$state" -f 'context=astroray/gate' -f "description=$desc" }
   catch { Fail "prepare $Number sha $($sha.Substring(0, 9)): gate $state, but posting astroray/gate failed: $($_.Exception.Message)" }
-  if ($state -ne 'success') { Fail "prepare $Number sha $($sha.Substring(0, 9)) astroray/gate $state" }
+  if ($state -ne 'success') { $script:LandStep = $gateStep; Fail "prepare $Number sha $($sha.Substring(0, 9)) astroray/gate $state" }
   if ($Mode -eq 'prepare') {
     $pr = GhX pr list --head $branch --state open --json number | ConvertFrom-Json
     if (-not $pr) { Write-Host "no PR yet: gh pr create --base main --head $branch --fill" }
@@ -381,6 +418,7 @@ function Wait-Ci([string]$branch, [string]$sha, [int]$pr) {
 
 function Invoke-Merge {
   # Returns 'OK' (squash on origin/main, PASS printed) or 'RERUN' (main moved past the gated sha).
+  $script:LandStep = 'merge'
   $task = Find-LandingTask $mainCheckout $Number
   if (-not $task) { Refuse "expected one branch task/$Number-*, found none" }
   $script:Task = $task
@@ -402,6 +440,7 @@ function Invoke-Merge {
   if ($pr.Count -ne 1) { Refuse "expected one open PR for $branch, found $($pr.Count)" }
   if ($pr[0].headRefOid -ne $sha) { Refuse "PR head $($pr[0].headRefOid) is not the gated sha $sha" }
   $n = $pr[0].number
+  $script:LandStep = 'ci'
   $ci = $false
   $runs = GhX api "repos/{owner}/{repo}/commits/$sha/check-runs" | ConvertFrom-Json
   foreach ($r in $runs.check_runs) { if ($r.name -eq 'ci' -and $r.conclusion -eq 'success') { $ci = $true } }
@@ -409,8 +448,9 @@ function Invoke-Merge {
   $g = $st | Where-Object { $_.context -eq 'astroray/gate' } | Select-Object -First 1
   if (-not $ci) { $c = $st | Where-Object { $_.context -eq 'ci' } | Select-Object -First 1; $ci = ($c -and $c.state -eq 'success') }
   if (-not $ci) { Refuse "ci is not success on $sha" }
-  if (-not $g -or $g.state -ne 'success') { Refuse "astroray/gate is not success on $sha" }
+  if (-not $g -or $g.state -ne 'success') { Refuse "astroray/gate is not success on $sha" 'gate' }
   Write-Host "ci success; astroray/gate success: $($g.description)"
+  $script:LandStep = 'review'
   $lead = (GhX repo view --json owner --jq .owner.login)
   $cm = (GhX pr view $n --json comments | ConvertFrom-Json).comments | Where-Object { $_.author.login -eq $lead }
   $body = @($cm | ForEach-Object { $_.body }) -join "`n"
@@ -418,8 +458,9 @@ function Invoke-Merge {
   $skip = [regex]::Matches($body, '(?m)^REVIEW SKIP ([0-9a-f]{7,40}) \(O31\)') | Where-Object { $sha.StartsWith($_.Groups[1].Value) }
   if (-not $pass -and -not $skip) { Refuse "no lead comment 'REVIEW PASS $($sha.Substring(0, 9))' (or 'REVIEW SKIP <sha> (O31)')" }
   $look = Get-TaskField (Get-Content (Join-Path $wt "out/land/$Number/task.md") -Raw) 'Look at:'
-  if ($look -and $look -notmatch '^none\b' -and $body -notmatch '(?m)^evidence:') { Refuse 'task has Look at: but no lead comment starting evidence:' }
+  if ($look -and $look -notmatch '^none\b' -and $body -notmatch '(?m)^evidence:') { Refuse 'task has Look at: but no lead comment starting evidence:' 'evidence' }
 
+  $script:LandStep = 'merge'
   Set-Location $mainCheckout
   $script:UndoTo = $null   # from here the branch is being merged; never reset it
   $mc = Invoke-LandingPrMerge $n $sha
@@ -450,6 +491,7 @@ function Invoke-Submit {
     $sha = $script:GatedSha
     $branch = (GitX branch --show-current)
     $n = $script:PrNumber
+    $script:LandStep = 'review'
     $null = GhX pr comment $n --body $(if ($Verdict -eq 'PASS') { "REVIEW PASS $sha" } else { "REVIEW SKIP $sha (O31)" })
     if ($Evidence) { $null = GhX pr comment $n --body $(if ($Evidence -match '^evidence:') { $Evidence } else { "evidence: $Evidence" }) }
     Measure-LandPhase 'ci_wait_s' { Wait-Ci $branch $sha ([int]$n) }
@@ -468,11 +510,10 @@ function Complete-Submit([int]$attempts) {
   $gate = [math]::Round($times['gate_s'], 1)
   if ($prev -and $null -ne $prev.gate_s) { Write-Host ("gate {0:N1} s ({1:+0.0;-0.0;+0.0} s against task {2})" -f $gate, ($gate - [double]$prev.gate_s), $prev.task) }
   else { Write-Host "gate $('{0:N1}' -f $gate) s (no earlier landing line)" }
-  try {
-    $rec = [ordered]@{ task = [int]$Number; sha = $script:MergeSha; date = (Get-Date -Format 's'); verdict = $Verdict; attempts = $attempts }
-    foreach ($k in 'rebase_s', 'scenes_s', 'canary_s', 'blender_suites_s', 'gate_s', 'ci_wait_s', 'merge_s', 'lock_wait_s', 'perf_s', 'perf_shares_s') { if ($times.Contains($k)) { $rec[$k] = [math]::Round($times[$k], 1) } }
-    Add-LandingHistory $mainCheckout $rec
-  } catch { Write-Host "WARN land: history line not written: $($_.Exception.Message)" }
+  $extra = [ordered]@{ verdict = $Verdict; attempts = $attempts }
+  if ($script:FirstCommit) { $extra['first_commit'] = $script:FirstCommit }
+  foreach ($k in 'rebase_s', 'scenes_s', 'canary_s', 'blender_suites_s', 'gate_s', 'ci_wait_s', 'merge_s', 'lock_wait_s', 'perf_s', 'perf_shares_s') { if ($times.Contains($k)) { $extra[$k] = [math]::Round($times[$k], 1) } }
+  Write-LandOutcome 'merged' '' $extra
   try {
     $table = "`n`n| phase | seconds |`n|---|---|`n" + ((@($times.Keys) | ForEach-Object { "| $($_ -replace '_s$', '') | $('{0:N1}' -f $times[$_]) |" }) -join "`n") + "`n| attempts | $attempts |"
     $old = (GhX pr view $script:MergePr --json body | ConvertFrom-Json).body
@@ -481,15 +522,25 @@ function Complete-Submit([int]$attempts) {
 }
 
 try {
+  # Rule 5: a redirected history is said aloud, so a run is never silently kept out of the real file.
+  if ($env:ASTRORAY_LAND_HISTORY) { Write-Host "history: ASTRORAY_LAND_HISTORY redirects the history to $($env:ASTRORAY_LAND_HISTORY)" }
   # merge takes no landing marker, so there is nothing to queue behind: say so instead of ignoring the switch.
-  if ($Mode -eq 'merge' -and $Queue) { Refuse '-Queue applies to prepare and submit; merge takes no landing marker and does not wait' }
+  if ($Mode -eq 'history-export') {
+    # The lead's copy of the live history into the tracked per-machine file (the live file stays the append file).
+    $tracked = Join-Path $root "docs/retro/land-history-$(Get-ArMachineId).jsonl"
+    $added = Export-LandingHistory (Get-LandingHistoryPath $mainCheckout) $tracked
+    Write-Host "history-export: $added line(s) added to $tracked"
+    exit 0
+  }
+  if (-not $Number) { Write-Host "REFUSE land: $Mode needs a task number"; exit 1 }
+  if ($Mode -eq 'merge' -and $Queue) { Refuse '-Queue applies to prepare and submit; merge takes no landing marker and does not wait' 'usage' }
   if ($Mode -ne 'merge') {
     if ($Mode -eq 'submit') {
-      if ($Verdict -notin 'PASS', 'SKIP') { Refuse "submit needs a verdict: land.ps1 submit $Number PASS|SKIP" }
+      if ($Verdict -notin 'PASS', 'SKIP') { Refuse "submit needs a verdict: land.ps1 submit $Number PASS|SKIP" 'review' }
       $tf = @(Get-ChildItem (Join-Path $root 'tasks') -Filter "$Number-*.md")
       if ($tf.Count -eq 1) {
         $look = Get-TaskField (Get-Content $tf[0].FullName -Raw) 'Look at:'
-        if ($look -and $look -notmatch '^none\b' -and -not $Evidence) { Refuse "task $Number has Look at: ($look); view the images and pass -Evidence 'what you saw'" }
+        if ($look -and $look -notmatch '^none\b' -and -not $Evidence) { Refuse "task $Number has Look at: ($look); view the images and pass -Evidence 'what you saw'" 'evidence' }
       }
     }
     Assert-Idle
@@ -498,7 +549,8 @@ try {
   switch ($Mode) {
     'prepare' { Invoke-Prepare }
     'merge' {
-      if ((Invoke-Merge) -eq 'RERUN') { exit 1 }
+      if ((Invoke-Merge) -eq 'RERUN') { Write-LandOutcome 'refused' 'merge'; exit 1 }
+      Write-LandOutcome 'merge_finished'
       if (-not $DryRun) { $null = Invoke-LandingCleanup -Main $mainCheckout -Task $script:Task }
     }
     'submit' {
@@ -509,6 +561,7 @@ try {
 } catch {
   Undo-LandCommit
   Write-Host "FAIL land $Mode ${Number}: $($_.Exception.Message)"
+  if (-not $script:LandDone -and $Mode -ne 'history-export') { Write-LandOutcome 'failed' }
   exit 1
 } finally {
   Exit-LandRunning

@@ -133,8 +133,16 @@ def read_history(path):
             for line in f:
                 if line.strip():
                     d = json.loads(line)
-                    out.append((datetime.datetime.fromisoformat(d["date"]),
-                                d.get("verdict") not in ("PASS", "SKIP") or d.get("attempts", 1) > 1))
+                    oc = d.get("outcome", "merged")
+                    if d.get("dry_run"):
+                        continue
+                    if oc == "merged":
+                        red = d.get("verdict") not in ("PASS", "SKIP") or d.get("attempts", 1) > 1
+                    elif oc in ("refused", "failed") and d.get("step") == "gate":
+                        red = True   # a refusal or failure at the gate step is one red gate run
+                    else:
+                        continue     # any other step, and merge_finished, is not a gate run
+                    out.append((datetime.datetime.fromisoformat(d["date"]), red))
     return out
 
 

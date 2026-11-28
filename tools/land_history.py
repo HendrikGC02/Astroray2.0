@@ -6,12 +6,14 @@ Usage: <python> -I tools/land_history.py <history.jsonl> [--ledger tasks/README.
   declared gate seconds of rows that later landings deleted. --after / --before keep the lines after /
   before task NNN's line, for a phase's numbers either side of the landing that changed it.
 
-<history.jsonl> is the file `land.ps1 submit` appends to after each merge (one JSON object per line:
-task, sha, date, verdict PASS|SKIP, attempts, and phase seconds rebase_s ... perf_shares_s). It holds
-merged landings only: `attempts` counts the prepare passes of one submit (a pass after the first means
-the merge refused and asked for a fresh prepare); a submit refused before its merge writes no line, so
-refusals and their causes come from the ledger (`--ledger`), whose entries say "second try", "third
-try" and so on, and "+X measured ... against +Y declared" for gate seconds.
+<history.jsonl> is the file `land.ps1` appends to (one JSON object per line). A merged landing (`outcome`
+merged, or no `outcome`: the older lines) has task, sha, date, verdict PASS|SKIP, attempts, first_commit when
+known and phase seconds rebase_s ... perf_shares_s; `attempts` counts the prepare passes of one submit (a pass
+after the first means the merge refused and asked for a fresh prepare). A refused or failed line has task,
+date, `step` and `cause` (busy, tree, rebase, scenes, canary, build, suite, gate, status, perf, ci, review,
+evidence, usage, merge); a merge_finished line is `land.ps1 merge`'s own finish; a dry_run line is dropped.
+The tables are over merged lines, plus refusals by cause and step; the ledger (`--ledger`) adds "second
+try" entries and "+X measured ... against +Y declared" for gate seconds.
 Prints at most 40 lines. Reads the paths it is given and nothing else; standard library only.
 """
 import argparse
@@ -27,24 +29,79 @@ NUM = r'\d+(?:\.\d+)?'  # a sentence's closing period is not part of the number
 TRY_WORDS = {'second': 2, 'third': 3, 'fourth': 4, 'fifth': 5, 'sixth': 6, 'seventh': 7}
 
 
+OUTCOMES = ('merged', 'refused', 'failed', 'merge_finished')
+
+
+def outcome(d):
+    """A line with no `outcome` is a merged landing (the lines written before refusals were recorded)."""
+    return d.get('outcome', 'merged')
+
+
 def load(lines):
-    """Parse history lines; an empty history or a malformed line raises (a silent empty table would read as 'no landings')."""
+    """Parse history lines; no merged line or a malformed line raises (a silent empty table would read as 'no landings').
+    Dry-run lines (land.ps1 -DryRun) are not history and are dropped."""
     recs = []
     for i, raw in enumerate(lines, 1):
         if not raw.strip():
             continue
         d = json.loads(raw)
-        for k in ('task', 'date', 'verdict', 'attempts'):
+        if d.get('dry_run'):
+            continue
+        oc = outcome(d)
+        if oc not in OUTCOMES:
+            raise ValueError(f'history line {i}: outcome {oc!r} is not one of {", ".join(OUTCOMES)}')
+        # A refused line has no verdict or attempts; it must say where it stopped.
+        for k in (('task', 'date', 'verdict', 'attempts') if oc == 'merged' else ('task', 'date', 'step')):
             if k not in d:
                 raise ValueError(f'history line {i}: no "{k}"')
-        if d['verdict'] not in ('PASS', 'SKIP'):
-            raise ValueError(f'history line {i}: verdict {d["verdict"]!r} is not PASS or SKIP')
-        if int(d['attempts']) < 1:
-            raise ValueError(f'history line {i}: attempts {d["attempts"]} < 1')
+        if oc == 'merged':
+            if d['verdict'] not in ('PASS', 'SKIP'):
+                raise ValueError(f'history line {i}: verdict {d["verdict"]!r} is not PASS or SKIP')
+            if int(d['attempts']) < 1:
+                raise ValueError(f'history line {i}: attempts {d["attempts"]} < 1')
         recs.append(d)
-    if not recs:
+    if not any(outcome(r) == 'merged' for r in recs):
         raise ValueError('history has no landing lines')
     return recs
+
+
+def local_naive(iso):
+    """A history date or first_commit as naive local time (dates are local without an offset; first_commit has one)."""
+    t = datetime.datetime.fromisoformat(iso)
+    return t.astimezone().replace(tzinfo=None) if t.tzinfo else t
+
+
+def counts(values):
+    c = {}
+    for v in values:
+        c[v] = c.get(v, 0) + 1
+    return ', '.join(f'{k} {n}' for k, n in sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))) or 'none'
+
+
+def refusal_lines(recs, merged):
+    """Refusals by cause and by step, first-try rate counting them, first-commit-to-merge hours."""
+    bad = [r for r in recs if outcome(r) in ('refused', 'failed')]
+    out = []
+    fin = sum(outcome(r) == 'merge_finished' for r in recs)
+    if bad or fin:
+        out.append(f'refused or failed submits {len(bad)} (refused {sum(outcome(r) == "refused" for r in bad)}, '
+                   f'failed {sum(outcome(r) == "failed" for r in bad)}); merge finishes {fin}')
+        out.append('  by cause: ' + counts(r.get('cause', '?') for r in bad))
+        out.append('  by step: ' + counts(r['step'] for r in bad))
+        # First try: the task's merge came with attempts 1 and no refused or failed line of that task before it.
+        seen, first = set(), 0
+        for r in recs:
+            if outcome(r) in ('refused', 'failed'):
+                seen.add(r['task'])
+            elif outcome(r) == 'merged':
+                first += r['task'] not in seen and int(r['attempts']) == 1
+                seen.discard(r['task'])
+        out.append(f'first-try rate counting refusals: {first}/{len(merged)}')
+    hours = sorted((local_naive(r['date']) - local_naive(r['first_commit'])).total_seconds() / 3600
+                   for r in merged if r.get('first_commit'))
+    if hours:
+        out.append(f'first commit to merge, hours: n {len(hours)}, median {statistics.median(hours):.1f}, max {hours[-1]:.1f}')
+    return out
 
 
 def ledger_entries(text):
@@ -85,8 +142,9 @@ def fmt(x):
     return f'{x:.1f}'
 
 
-def report(recs, ledger_text=None):
+def report(all_recs, ledger_text=None):
     out = []
+    recs = [r for r in all_recs if outcome(r) == 'merged']   # every table below is over merged landings
     tasks = sorted({r['task'] for r in recs})
     landings = len(recs)
     attempts = sum(int(r['attempts']) for r in recs)
@@ -95,6 +153,7 @@ def report(recs, ledger_text=None):
                f'tasks with a refused merge and a fresh prepare: {", ".join(map(str, rerun)) or "none"}')
     out.append(f'verdicts: PASS {sum(r["verdict"] == "PASS" for r in recs)}, SKIP {sum(r["verdict"] == "SKIP" for r in recs)}')
     out.append(f'first-try rate in history (attempts 1): {landings - len(rerun)}/{landings}')
+    out.extend(refusal_lines(all_recs, recs))
     out.append('phase             n   median      max  (max task)    sum')
     for k in PHASES:
         v = [(float(r[k]), r['task']) for r in recs if k in r]
@@ -139,10 +198,17 @@ def report(recs, ledger_text=None):
 
 
 CANNED = [
-    '{"task":301,"sha":"a","date":"2026-01-05T10:00:00","verdict":"PASS","attempts":1,"rebase_s":1.0,"gate_s":100.0,"ci_wait_s":10.0}',
+    '{"task":301,"sha":"a","date":"2026-01-05T10:00:00","verdict":"PASS","attempts":1,"first_commit":"2026-01-05T08:00:00","rebase_s":1.0,"gate_s":100.0,"ci_wait_s":10.0}',
+    # Refused submits: no verdict, no attempts, a step and a cause.
+    '{"task":303,"date":"2026-01-05T12:00:00","mode":"submit","outcome":"refused","step":"gate","cause":"gate","machine":"m","elapsed_s":90.0}',
+    '{"task":304,"date":"2026-01-05T13:00:00","mode":"prepare","outcome":"refused","step":"canary","cause":"canary","machine":"m","elapsed_s":5.0}',
     # A merge refused once (main moved), landed by the second prepare pass; no perf_s key.
     '{"task":302,"sha":"b","date":"2026-01-06T10:00:00","verdict":"SKIP","attempts":2,"rebase_s":3.0,"gate_s":120.0,"ci_wait_s":30.0}',
+    '{"task":303,"date":"2026-01-07T12:00:00","mode":"submit","outcome":"failed","step":"perf","cause":"perf","machine":"m","elapsed_s":400.0}',
     '{"task":303,"sha":"c","date":"2026-01-13T10:00:00","verdict":"PASS","attempts":1,"gate_s":140.0,"perf_s":5.0}',
+    '{"task":303,"date":"2026-01-13T11:00:00","mode":"merge","outcome":"merge_finished","step":"merge","machine":"m","elapsed_s":20.0}',
+    # A dry run is not history, whatever it says.
+    '{"task":305,"date":"2026-01-14T11:00:00","mode":"prepare","outcome":"refused","step":"tree","cause":"tree","dry_run":true}',
 ]
 CANNED_LEDGER = ('| 303 old row | tools | S | none | +4 |\n'
                  'Landed: 301 (+0.7 measured tools tests, against +0.5 declared; decision 38), 302 150.0 s '
@@ -167,8 +233,15 @@ def self_test():
         ('first-try rate from ledger', 'first-try rate (history tasks, ledger tries): 1/3' in text),
         ('lanes from the row forms', 'lane (model O) of history tasks: no row 2 (0), tools 1 (0)' in text),
         ('declared vs measured', 'gate s declared -> measured: 301 0.5->0.7, 303 4->3.5' in text),
+        ('dry run dropped, refusals counted', 'refused or failed submits 3 (refused 2, failed 1); merge finishes 1' in text),
+        ('refusals by cause and step', '  by cause: canary 1, gate 1, perf 1' in text and '  by step: canary 1, gate 1, perf 1' in text),
+        ('first try counts refusals', 'first-try rate counting refusals: 1/3' in text),
+        ('first commit to merge hours', 'first commit to merge, hours: n 1, median 2.0, max 2.0' in text),
     ]
-    for lines, why in (([], 'empty'), (['', '  '], 'blank'), (['{"task":1,"date":"2026-01-01T00:00:00","verdict":"REFUSE","attempts":1}'], 'bad verdict')):
+    refused = '{"task":1,"date":"2026-01-01T00:00:00","outcome":"refused","step":"gate"}'
+    for lines, why in (([], 'empty'), (['', '  '], 'blank'), (['{"task":1,"date":"2026-01-01T00:00:00","verdict":"REFUSE","attempts":1}'], 'bad verdict'),
+                       ([refused], 'refusals only'), ([CANNED[0], '{"task":1,"date":"2026-01-01T00:00:00","outcome":"lost","step":"gate"}'], 'unknown outcome'),
+                       ([CANNED[0], '{"task":1,"date":"2026-01-01T00:00:00","outcome":"refused"}'], 'refused line without a step')):
         try:
             load(lines)
             checks.append((f'{why} history fails loudly', False))
