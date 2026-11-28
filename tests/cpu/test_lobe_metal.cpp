@@ -71,7 +71,7 @@ bool rel_close(double got, double want, double tol) {
 // The lobe as the harness sees it.
 auto lobe_of(const MetalParams& p) {
   return lc::make_lobe(
-      "lobe_metal", [p](Real3 wo, Real2 u) { return ar::metal_sample(p, wo, u, TransportMode::Radiance); },
+      [p](Real3 wo, Real2 u, Real) { return ar::metal_sample(p, wo, u, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::metal_eval(p, wo, wi, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::metal_pdf(p, wo, wi, TransportMode::Radiance); });
 }
@@ -210,7 +210,7 @@ TEST_SUITE("fast") {
   // per roughness so that no case nears the per-test budget (0009 B-12).
   static void check_pdf_integral(double r) {
     for (double mu : {0.9, 0.5, 0.1}) {
-      const double integral = lc::pdf_integral(lobe_of(make_params(r)), dir_from(mu, 0.9), lc::HalfVector{r * r, 2000, 180});
+      const double integral = lc::pdf_integral(lobe_of(make_params(r)), dir_from(mu, 0.9), lc::HalfVector{r * r, 2000, 180, true});
       INFO("roughness=" << r << " mu=" << mu << " integral=" << integral);
       CHECK(integral <= 1.0 + 1e-3);
       CHECK(integral > 0.5);

@@ -112,8 +112,7 @@ Real3 local_dir(double z, double phi) {
 // The stack as the harness sees a lobe: local-frame directions in and out, the world conversion inside.
 auto stack_lobe(const Fixture& fx, const OpenPBRParams& p, const Frame& frame, bool* clamped = nullptr) {
   return lc::make_lobe(
-      "lobe_stack",
-      [&fx, p, frame, clamped](Real3 wo, Real2 u) {
+      [&fx, p, frame, clamped](Real3 wo, Real2 u, Real) {
         LobeSample s = ar::stack_sample(fx.table, fx.spec, p, frame, ar::to_world(frame, wo), u, TransportMode::Radiance, clamped);
         s.wi = ar::to_local(frame, s.wi);
         return s;
@@ -130,7 +129,7 @@ auto stack_lobe(const Fixture& fx, const OpenPBRParams& p, const Frame& frame, b
 struct StratifiedUniforms {
   int strata;
   uint64_t row_key, salt;
-  Real2 operator()(int64_t k) const;
+  lc::Uniforms3 operator()(int64_t k) const;
 };
 
 bool rel_close(double got, double want, double tol) { return std::fabs(got - want) <= tol * std::fmax(std::fabs(want), 1e-30); }
@@ -201,10 +200,10 @@ double f82_ref(double f0, double tint, double mu) {
   return std::fmin(std::fmax(f, 0.0), 1.0);
 }
 
-Real2 StratifiedUniforms::operator()(int64_t k) const {
+lc::Uniforms3 StratifiedUniforms::operator()(int64_t k) const {
   const uint64_t i = uint64_t(k) / uint64_t(strata), j = uint64_t(k) % uint64_t(strata);
   const uint64_t h = (i * uint64_t(strata) + j) ^ row_key;
-  return Real2{Real((double(i) + hash_unit(h)) / strata), Real((double(j) + hash_unit(h ^ salt)) / strata)};
+  return lc::Uniforms3{Real2{Real((double(i) + hash_unit(h)) / strata), Real((double(j) + hash_unit(h ^ salt)) / strata)}, Real(0)};
 }
 
 // FNV-1a 64 over the bit patterns of the stack's outputs: a golden of many values in one number.
@@ -1023,7 +1022,7 @@ TEST_SUITE("gate") {
     o.samples_per_cell = 1000.0;  // the sphere has twice the cells of the hemisphere it used
     o.uniform = [&run](int ires, uint64_t k) {
       const uint64_t key = run.seed ^ (uint64_t(ires) << 56) ^ k;
-      return Real2{Real(hash_unit(key)), Real(hash_unit(~key))};
+      return lc::Uniforms3{Real2{Real(hash_unit(key)), Real(hash_unit(~key))}, Real(0)};
     };
     const lc::Chi2Sphere c = lc::chi2_sphere(run, stack_lobe(fx, p, frame), local_dir(mu, 0.7), o);
     char tag[96];

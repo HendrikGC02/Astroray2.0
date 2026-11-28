@@ -68,7 +68,7 @@ using lc::to_real3;
 // The lobe as the harness sees it.
 auto lobe_of(const GgxParams& p) {
   return lc::make_lobe(
-      "lobe_ggx", [p](Real3 wo, Real2 u) { return ar::ggx_sample(p, wo, u, TransportMode::Radiance); },
+      [p](Real3 wo, Real2 u, Real) { return ar::ggx_sample(p, wo, u, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::ggx_eval(p, wo, wi, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::ggx_pdf(p, wo, wi, TransportMode::Radiance); });
 }
@@ -204,7 +204,7 @@ TEST_SUITE("fast") {
     const double mus[3] = {0.9, 0.5, 0.1};
     for (int k = 0; k < 3; ++k) {
       const double integral = lc::pdf_integral(lobe_of(make_params(roughness, 1.0)), dir_from(mus[k], 0.9),
-                                               lc::HalfVector{roughness * roughness, 2000, 180});
+                                               lc::HalfVector{roughness * roughness, 2000, 180, true});
       INFO("roughness=" << roughness << " mu=" << mus[k] << " integral=" << integral);
       CHECK(integral <= 1.0 + 1e-3);
       CHECK(std::fabs(integral - want[k]) <= 1e-3);

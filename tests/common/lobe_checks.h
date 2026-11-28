@@ -10,7 +10,9 @@
 // Ref: docs/decisions/0005-material-model.md Verification 1 (furnace: importance-sampled directions,
 // per-lane mean of f cos / pdf), 2 (chi-squared per lobe in the Mitsuba chi2.py manner, integration
 // resolution at least 8, Sidak-corrected significance, pdf integral equal to 1 minus the dead
-// fraction within 1e-3), 5 (p99.9 relative error of f cos / pdf against a double reference);
+// fraction within 1e-3; the 4 binomial standard errors added to that 1e-3 for the measured fraction
+// are the old lobe_stack chi2 case's own allowance, not V2's), 5 (p99.9 relative error of f cos / pdf
+// against a double reference);
 // tests/common/stat.h (families, energy_test, chi2 pooling and the re-run at 2x resolution).
 #pragma once
 #include "core/real.h"
@@ -23,10 +25,14 @@
 
 AR_NS_BEGIN
 
-// One input row of the weight agreement fixtures: wo.x, wo.y, wo.z, u1, u2, roughness. The lobe
-// parameters are fixed here so that the CUDA module, the float reference and the double reference
-// of tests/gpu/test_lobe_agree.cpp run one function.
-inline constexpr int kLobeAgreeStride = 6;
+// The weight agreement fixtures (tests/gpu/test_lobe_agree.cpp), one row layout per lobe so that a lobe
+// that needs more inputs (alpha_y, eta, the lobe-choice uniform) adds its own sample function, stride
+// and builder without touching another lobe's rows. The fixed lobe parameters live here so that the CUDA
+// module, the float reference and the double reference run one function.
+// GGX row: wo.x, wo.y, wo.z, u1, u2, roughness.
+inline constexpr int kGgxAgreeStride = 6;
+// Metal row: wo.x, wo.y, wo.z, u1, u2, roughness.
+inline constexpr int kMetalAgreeStride = 6;
 
 AR_FN GgxParams lobe_agree_ggx_params(Real roughness) {
   GgxParams p;
@@ -55,11 +61,13 @@ AR_FN MetalParams lobe_agree_metal_params(Real roughness) {
   return p;
 }
 
-// f cos / pdf of the sampled direction, zero for "no sample".
+// f |cos| / pdf of the sampled direction, zero for "no sample". |cos| because a transmitted direction
+// has wi.z < 0; the transmission lobes' eta^2 flux factor is the caller's (see furnace).
 AR_FN Spec lobe_agree_weight(const LobeSample& s) {
   Spec w = spec_fill(Real(0));
+  const Real c = s.wi.z < Real(0) ? -s.wi.z : s.wi.z;
   if (s.pdf > Real(0))
-    for (int l = 0; l < kLanes; ++l) w.v[l] = s.f.v[l] * s.wi.z / s.pdf;
+    for (int l = 0; l < kLanes; ++l) w.v[l] = s.f.v[l] * c / s.pdf;
   return w;
 }
 
@@ -140,25 +148,38 @@ struct Rng {
   }
 };
 
-// A lobe as three callables and a label (see the file comment).
+// A lobe as three callables (see the file comment): sample(wo, u, u_lobe) takes the two direction
+// uniforms and a third for a choice among a stack's lobes (a lobe without a choice ignores it, as the
+// existing ones do), eval(wo, wi) and pdf(wo, wi).
 template <class S, class E, class P>
 struct Lobe {
-  const char* label;
   S sample;
   E eval;
   P pdf;
 };
 template <class S, class E, class P>
-Lobe<S, E, P> make_lobe(const char* label, S s, E e, P p) {
-  return Lobe<S, E, P>{label, s, e, p};
+Lobe<S, E, P> make_lobe(S s, E e, P p) {
+  return Lobe<S, E, P>{s, e, p};
 }
+
+// The uniforms of one sample: u for the direction, lobe for the choice among a stack's lobes.
+struct Uniforms3 {
+  Real2 u;
+  Real lobe;
+};
 
 // ---- white furnace ----------------------------------------------------------------------------
 
 // Uniform sources for furnace(): gen(k) -> Real2 for the k-th sample.
 struct RandomUniforms {
   Rng rng;
-  Real2 operator()(int64_t) { return Real2{Real(rng.next()), Real(rng.next())}; }
+  // The lobe uniform is a hash of the stream's state, so the two direction uniforms are the draws they
+  // were before a third existed.
+  Uniforms3 operator()(int64_t) {
+    const double a = rng.next(), b = rng.next();
+    Rng h{rng.s ^ 0x5851F42D4C957F2Dull};
+    return Uniforms3{Real2{Real(a), Real(b)}, Real(h.next())};
+  }
 };
 
 struct Furnace {
@@ -171,8 +192,15 @@ struct Furnace {
 
 // Per lane mean of f cos / pdf over n samples of the lobe at wo (Verification 1). A sample with a
 // bad pdf poisons the mean with a NaN instead of being skipped (0004 D17).
-template <class L, class G>
-Furnace furnace(const L& lobe, Real3 wo, int64_t n, G&& gen, bool keep = false) {
+// A flux factor of the sample that multiplies the weight: 1 for reflection; a transmitting lobe passes
+// eta^2 (flux = radiance x eta^2, 0005 V1), e.g. `[eta](const LobeSample& s) { return
+// (s.flags & ar::LOBE_TRANSMISSION) ? eta * eta : 1.0; }`.
+struct UnitFlux {
+  double operator()(const LobeSample&) const { return 1.0; }
+};
+
+template <class L, class G, class Fx = UnitFlux>
+Furnace furnace(const L& lobe, Real3 wo, int64_t n, G&& gen, bool keep = false, Fx flux = Fx{}) {
   Furnace r;
   r.n = n;
   double sum[4] = {0, 0, 0, 0}, sq[4] = {0, 0, 0, 0};
@@ -180,14 +208,15 @@ Furnace furnace(const L& lobe, Real3 wo, int64_t n, G&& gen, bool keep = false) 
   if (keep)
     for (auto& v : r.w) v.reserve(size_t(n));
   for (int64_t k = 0; k < n; ++k) {
-    const LobeSample s = lobe.sample(wo, gen(k));
+    const Uniforms3 uu = gen(k);
+    const LobeSample s = lobe.sample(wo, uu.u, uu.lobe);
     const bool bad = !std::isfinite(double(s.pdf)) || s.pdf < Real(0);
     const bool alive = s.pdf > Real(0);
     if (bad) ++r.nonfinite;
     if (!alive && !bad) ++dead;
     for (int l = 0; l < 4; ++l) {
       const double w = bad ? std::numeric_limits<double>::quiet_NaN()
-                           : (alive ? double(s.f.v[l]) * double(s.wi.z) / double(s.pdf) : 0.0);
+                           : (alive ? double(s.f.v[l]) * std::fabs(double(s.wi.z)) / double(s.pdf) * flux(s) : 0.0);
       sum[l] += w;
       sq[l] += w * w;
       if (keep) r.w[l].push_back(w);
@@ -271,6 +300,9 @@ struct SolidAngle {
 struct HalfVector {
   double alpha;
   int ns, nphi;
+  // true keeps the nodes whose reflection falls below the horizon, so a pdf integral also proves the
+  // density is zero there; false skips them (a quadrature of f cos, which is zero there anyway).
+  bool below_horizon = false;
   template <class F>
   void operator()(Real3 wo, F&& visit) const {
     const D3 o = to_d3(wo);
@@ -286,7 +318,7 @@ struct HalfVector {
         const double om = dot3(o, m);
         if (om <= 0.0) continue;
         const D3 wi{2 * om * m.x - o.x, 2 * om * m.y - o.y, 2 * om * m.z - o.z};
-        if (wi.z <= 0.0) continue;
+        if (wi.z <= 0.0 && !below_horizon) continue;
         visit(to_real3(wi), 4.0 * om * std::sin(th) * dth * (2.0 * kPi / nphi));
       }
     }
@@ -307,17 +339,30 @@ void albedo(const L& lobe, Real3 wo, const N& nodes, double out[4]) {
   for (int l = 0; l < 4; ++l) out[l] = 0.0;
   nodes(wo, [&](Real3 wi, double w) {
     const LobeEval e = lobe.eval(wo, wi);
-    for (int l = 0; l < 4; ++l) out[l] += double(e.f.v[l]) * double(wi.z) * w;
+    for (int l = 0; l < 4; ++l) out[l] += double(e.f.v[l]) * std::fabs(double(wi.z)) * w;
   });
 }
 
-// Fraction of n samples of the lobe with pdf 0 (reflected below the horizon and lost).
+// Fraction of n samples of the lobe with pdf exactly 0 (reflected below the horizon and lost), and the
+// number whose pdf is NaN, infinite or negative, which are not "dead" and fail the check (0004 D17).
+struct Dead {
+  double fraction = 0.0;
+  int64_t nonfinite = 0;
+};
 template <class L, class G>
-double dead_fraction(const L& lobe, Real3 wo, int64_t n, G&& gen) {
+Dead dead_fraction(const L& lobe, Real3 wo, int64_t n, G&& gen) {
+  Dead d;
   int64_t dead = 0;
-  for (int64_t k = 0; k < n; ++k)
-    if (!(lobe.sample(wo, gen(k)).pdf > Real(0))) ++dead;
-  return double(dead) / double(n);
+  for (int64_t k = 0; k < n; ++k) {
+    const Uniforms3 uu = gen(k);
+    const Real pdf = lobe.sample(wo, uu.u, uu.lobe).pdf;
+    if (!std::isfinite(double(pdf)) || pdf < Real(0))
+      ++d.nonfinite;
+    else if (pdf == Real(0))
+      ++dead;
+  }
+  d.fraction = double(dead) / double(n);
+  return d;
 }
 
 // ---- chi-squared over the full sphere ---------------------------------------------------------
@@ -341,8 +386,8 @@ struct Chi2Opts {
   double samples_per_cell = 2000.0;
   int ires = 8;
   uint64_t seed = 1;
-  // Uniforms of the k-th sample at resolution ires; empty = splitmix64 from `seed`.
-  std::function<Real2(int, uint64_t)> uniform;
+  // Uniforms of the k-th sample at resolution ires; empty = RandomUniforms from `seed`.
+  std::function<Uniforms3(int, uint64_t)> uniform;
 };
 
 struct Chi2Sphere {
@@ -350,6 +395,7 @@ struct Chi2Sphere {
   double pdf_integral = 0.0;  // sum of the expected counts over n, of the last resolution run
   double alive = 0.0;         // fraction of samples that were not "no sample"
   double n = 0.0;
+  int64_t nonfinite = 0;  // samples with a NaN, infinite or negative pdf (last run); they fail the result
 };
 
 template <class L>
@@ -402,11 +448,16 @@ Chi2Sphere chi2_sphere(const st::Run& run, const L& lobe, Real3 wo, const Chi2Op
       }
     out.pdf_integral = 0.0;
     for (double e : h.expected) out.pdf_integral += e / n;
-    Rng rng{o.seed};
+    RandomUniforms rnd{Rng{o.seed}};
     int64_t alive = 0;
+    out.nonfinite = 0;
     for (int64_t k = 0; k < int64_t(n); ++k) {
-      const Real2 u = o.uniform ? o.uniform(ires, uint64_t(k)) : Real2{Real(rng.next()), Real(rng.next())};
-      const LobeSample smp = lobe.sample(wo, u);
+      const Uniforms3 uu = o.uniform ? o.uniform(ires, uint64_t(k)) : rnd(k);
+      const LobeSample smp = lobe.sample(wo, uu.u, uu.lobe);
+      if (!std::isfinite(double(smp.pdf)) || smp.pdf < Real(0)) {
+        ++out.nonfinite;
+        continue;
+      }
       if (!(smp.pdf > Real(0))) continue;  // lost below the horizon; the expected counts already exclude it
       ++alive;
       const D3 w = to_d3(smp.wi);
@@ -429,6 +480,11 @@ Chi2Sphere chi2_sphere(const st::Run& run, const L& lobe, Real3 wo, const Chi2Op
     return h;
   };
   out.res = st::chi2_with_retry(run, gen, o.ires);
+  if (out.nonfinite > 0) {
+    out.res.pass = false;
+    out.res.message +=
+        "chi2: " + std::to_string(out.nonfinite) + " samples with a NaN, infinite or negative pdf; " + st::reproduce(run);
+  }
   return out;
 }
 

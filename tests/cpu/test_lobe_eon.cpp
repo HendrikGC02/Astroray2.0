@@ -58,7 +58,7 @@ bool rel_close(double got, double want, double tol) {
 // The lobe as the harness sees it.
 auto lobe_of(const EonParams& p) {
   return lc::make_lobe(
-      "lobe_eon", [p](Real3 wo, Real2 u) { return ar::eon_sample(p, wo, u, TransportMode::Radiance); },
+      [p](Real3 wo, Real2 u, Real) { return ar::eon_sample(p, wo, u, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::eon_eval(p, wo, wi, TransportMode::Radiance); },
       [p](Real3 wo, Real3 wi) { return ar::eon_pdf(p, wo, wi, TransportMode::Radiance); });
 }

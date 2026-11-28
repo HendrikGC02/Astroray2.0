@@ -6,17 +6,17 @@
 // Ref: docs/decisions/0002-kernel-architecture.md D12; 0005 Verification 5; 0009 d17.
 #include "../../common/lobe_checks.h"
 
-// Inputs per row: wo x3, u x2, roughness (ar::kLobeAgreeStride floats). Output: the 4 lanes of the weight.
+// Inputs per row: the lobe's own layout (ar::kGgxAgreeStride, ar::kMetalAgreeStride floats). Output: the 4 lanes of the weight.
 extern "C" __global__ void ar_lobe_agree_ggx(const float* in, float* out, uint32_t n) {
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  const ar::Spec w = ar::lobe_agree_weight(ar::lobe_agree_sample_ggx(in + ar::kLobeAgreeStride * i));
+  const ar::Spec w = ar::lobe_agree_weight(ar::lobe_agree_sample_ggx(in + ar::kGgxAgreeStride * i));
   for (int l = 0; l < 4; ++l) out[4u * i + l] = w.v[l];
 }
 
 extern "C" __global__ void ar_lobe_agree_metal(const float* in, float* out, uint32_t n) {
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= n) return;
-  const ar::Spec w = ar::lobe_agree_weight(ar::lobe_agree_sample_metal(in + ar::kLobeAgreeStride * i));
+  const ar::Spec w = ar::lobe_agree_weight(ar::lobe_agree_sample_metal(in + ar::kMetalAgreeStride * i));
   for (int l = 0; l < 4; ++l) out[4u * i + l] = w.v[l];
 }
