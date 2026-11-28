@@ -90,22 +90,40 @@ function Get-ArSlowestSteps {
   return @($rows | Sort-Object @{ Expression = 'seconds'; Descending = $true }, name | Select-Object -First $N)
 }
 
+
+function Get-ArBudgetSeconds {
+  # A budgets.toml row's limit in seconds, for the rows the tiers read as seconds (B-08, B-10, B-12). A unit it does not
+  # know throws: a limit is never read in the wrong unit.
+  param([Parameter(Mandatory)]$Entry, [Parameter(Mandatory)][string]$Id)
+  if ($null -eq $Entry) { throw "budgets.toml has no limit for $Id" }
+  switch ("$($Entry.unit)") {
+    's' { return [double]$Entry.limit }
+    'min' { return [double]$Entry.limit * 60.0 }
+    default { throw "budgets.toml $Id has unit '$($Entry.unit)', expected s or min" }
+  }
+}
+
 function Get-ArFullVerdict {
   # B-10 (ruling 118): `check full` wall time less the nested gate's build steps and compile timing (the gate step's wall
-  # time less the gate's own net seconds, which also holds the gate's lock waits: they join `waited`) and less the full
-  # tier's own build steps. Cold reference renders count. Seconds is the clock before those exclusions; Limit in seconds.
-  # Verdict as Resolve-ArTimingRow (PASS, FAIL, OFF); the slowest three steps only when the tier is over.
-  param([Parameter(Mandatory)]$Steps, $Gate = $null, [Parameter(Mandatory)][double]$Seconds, [Parameter(Mandatory)][double]$Limit,
-    [string[]]$BuildSteps = $script:ArFullBuildSteps, [switch]$NoMachine)
+  # time less the gate's own net seconds, which also holds the gate's lock waits and start-up: its waits join `waited`) and
+  # less the full tier's own build steps. Cold reference renders count. Seconds is the clock before those exclusions
+  # (default: now); the excluded seconds leave the tier clock here, once, so the summary's own comparison sees the net.
+  # Limit in seconds. Verdict as Resolve-ArTimingRow (PASS, FAIL, OFF). Waive: the verdict passes although the net is over
+  # Limit (off-reference, or a profile's derived limit): the summary must not compare against Limit again. The slowest
+  # three steps whenever the net is over Limit. Resolve: a test's stand-in for Resolve-ArTimingRow.
+  param([Parameter(Mandatory)]$Steps, $Gate = $null, [double]$Seconds = (Get-ArSeconds), [Parameter(Mandatory)][double]$Limit,
+    [string[]]$BuildSteps = $script:ArFullBuildSteps, [switch]$NoMachine, [scriptblock]$Resolve = $null)
   $gateEx = 0.0
   $gs = @(@($Steps) | Where-Object { $_.name -eq 'gate' })
   if ($Gate -and $gs.Count -gt 0) { $gateEx = [math]::Max(0.0, [double]$gs[0].seconds - [double]$Gate.seconds) }
   $buildEx = [double](@(@($Steps) | Where-Object { $_.name -in $BuildSteps } | Measure-Object -Property seconds -Sum).Sum)
+  Add-ArExcluded ($gateEx + $buildEx)
   $net = [math]::Max(0.0, $Seconds - $gateEx - $buildEx)
-  $v = Resolve-ArTimingRow -Row 'B-10' -Measured $net -Limit $Limit -NoMachine:$NoMachine
+  $v = if ($Resolve) { & $Resolve $net $Limit } else { Resolve-ArTimingRow -Row 'B-10' -Measured $net -Limit $Limit -NoMachine:$NoMachine }
   $slow = @()
-  if ($v.Verdict -ne 'PASS') { $slow = Get-ArSlowestSteps -N 3 -Steps $Steps -Gate $Gate -Skip $BuildSteps }
+  if ($net -gt $Limit) { $slow = Get-ArSlowestSteps -N 3 -Steps $Steps -Gate $Gate -Skip $BuildSteps }
   return [pscustomobject]@{ Verdict = $v.Verdict; Limit = $v.Limit; Line = $v.Line; Net = $net; Excluded = ($gateEx + $buildEx)
+    Waive = ($v.Verdict -ne 'FAIL' -and ($v.Verdict -ne 'PASS' -or [bool]$v.Line))
     GateExcluded = $gateEx; BuildExcluded = $buildEx; Slowest = $slow
     SlowText = (($slow | ForEach-Object { "{0} {1:N1} s" -f $_.name, $_.seconds }) -join ', ') }
 }

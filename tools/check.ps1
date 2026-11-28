@@ -464,10 +464,10 @@ $global:LASTEXITCODE = $code
 
   # Budgets this tier enforces, from the machine copy of 0009 d13.
   $q = "import tomllib,json;d=tomllib.load(open('tools/budgets.toml','rb'))['budget'];" +
-       "print(json.dumps({b['id']:b['limit']*(60 if b.get('unit')=='min' else 1) for b in d if 'limit' in b}))"
+       "print(json.dumps({b['id']:{'limit':b['limit'],'unit':b.get('unit','')} for b in d if 'limit' in b}))"
   $lim = (& $py -I -c $q) | ConvertFrom-Json
-  $budget = if ($isCi) { $null } elseif ($Tier -eq 'full') { [double]$lim.'B-10' } elseif ($Tier -eq 'gate') { $gateBudget } else { [double]$lim.'B-08' }
-  $perTest = [double]$lim.'B-12'
+  $budget = if ($isCi) { $null } elseif ($Tier -eq 'full') { Get-ArBudgetSeconds $lim.'B-10' 'B-10' } elseif ($Tier -eq 'gate') { $gateBudget } else { Get-ArBudgetSeconds $lim.'B-08' 'B-08' }
+  $perTest = Get-ArBudgetSeconds $lim.'B-12' 'B-12'
 
   if ($Tier -eq 'gate') {
     # B-08 times this step: builds of other worktrees that run without the machine lock wait outside it
@@ -721,14 +721,15 @@ if ($Tier -eq 'gate') {
     $waive = $true; $why += "; $($v.Line)"
   }
 } elseif ($Tier -eq 'full') {
-  $fv = Get-ArFullVerdict -Steps $script:ArSteps -Gate $script:fullGate -Seconds (Get-ArSeconds) -Limit $budget
-  Add-ArExcluded $fv.Excluded
-  $why = "gate builds and compile timing {0:N1} s, build probe {1:N1} s not counted" -f $fv.GateExcluded, $fv.BuildExcluded
-  if ($fv.Verdict -eq 'FAIL') { Fail "B-10: tier $(Get-OverText $fv $budget) (slowest: $($fv.SlowText))" }
-  if ($fv.Verdict -ne 'PASS') {
-    # Off-reference (or a profile that allows it): the budget stays as printed, the line says why it passes.
-    Write-ArOffReference $fv.Line
-    $waive = $true; $why += "; $($fv.Line); slowest: $($fv.SlowText)"
+  # Get-ArFullVerdict takes the excluded seconds off the tier clock itself.
+  $fv = Get-ArFullVerdict -Steps $script:ArSteps -Gate $script:fullGate -Limit $budget -NoMachine:$isCi
+  $why = "nested gate off-clock {0:N1} s, build probe {1:N1} s not counted" -f $fv.GateExcluded, $fv.BuildExcluded
+  if ($fv.Line) { Write-ArOffReference $fv.Line }
+  if ($fv.Verdict -eq 'FAIL') { Fail "B-10: tier $(Get-OverText $fv $budget) (slowest: $($fv.SlowText); $why)" }
+  if ($fv.Waive) {
+    # Off-reference, or a profile whose derived limit allows it: the budget stays as printed, the line says why it passes.
+    $waive = $true; $why += "; $($fv.Line)"
+    if ($fv.SlowText) { $why += "; slowest: $($fv.SlowText)" }
   }
 } elseif ($Tier -eq 'fast') {
   $v = Resolve-ArFastB08 -Seconds (Get-ArSeconds) -Budget $budget -Profiling:$Profiling -StartedByProfile:($env:ASTRORAY_PROFILE_RUN -eq '1') -NoMachine:$isCi

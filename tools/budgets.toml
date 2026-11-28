@@ -64,7 +64,7 @@ text = "≤ 20 min"
 limit = 20
 unit = "min"
 tier = "every run"
-provisional = true
+provisional = false
 
 [[budget]]
 id = "B-11"
