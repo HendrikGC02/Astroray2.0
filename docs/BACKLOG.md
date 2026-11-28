@@ -21,6 +21,7 @@ them. Milestone is where the item must be settled at the latest.
 | Addon | Mix Shader, Add Shader lowering; colour-to-float for textured Roughness and Specular; 083 Do 7 | 058, 083 | M2 slice A | 263 (Add); slice A lowerings (colour-to-float) |
 | Addon | B-31 instance loop 39.8 / 88.5 ms per 10k against 30 | 129 | M2 slice D | |
 | Lights | Spectral blackbody lamp (lamps render BLACKBODY as RGB today) | 068 | M4 | |
+| Tests | `lobe_metal/pdf integral roughness 0.5` and `1.0` only check `<= 1 + 1e-3` and `> 0.5`, so a metal pdf that is 2 % high there passes (GGX pins its integrals to the python values). They could use `lobe_check::check_pdf_vs_dead` or pins like `lobe_ggx`'s | 249 | M2 | |
 | Tests | Check 14's constant-hero exception | 078 | M2 | |
 | Tests | Flaky once: `cpu_device/parallel_for rethrows`, `wavelengths/stratified lane positions`, `mesh/remove erases the record`, Blender smoke `test_cancel_returns_partial_result` | several | M2 close | the task that sees one again files it |
 | Tests | Fault tests leave temp dirs; minidumps land in the cwd | 132 | M2 close | |
