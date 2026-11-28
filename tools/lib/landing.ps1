@@ -242,6 +242,7 @@ function Add-LandingHistory([string]$Main, $Record) {
 # The tracked per-machine copy (docs/retro/land-history-<machine id>.jsonl): the live lines it lacks, appended in
 # order, compared as exact JSON lines. Dry-run lines are not history. Returns how many were added.
 function Export-LandingHistory([string]$Live, [string]$Tracked) {
+  # An error message, never a created file.
   if (-not (Test-Path $Live)) { throw "no history to export: $Live does not exist" }
   $have = [Collections.Generic.HashSet[string]]::new()
   $old = if (Test-Path $Tracked) { @(Get-Content $Tracked | Where-Object { $_.Trim() } | ForEach-Object { $_.Trim() }) } else { @() }
@@ -253,7 +254,9 @@ function Export-LandingHistory([string]$Live, [string]$Tracked) {
   }
   if ($add.Count) {
     New-Item -ItemType Directory -Force (Split-Path -Parent $Tracked) | Out-Null
-    [IO.File]::WriteAllText($Tracked, ((@($old) + $add) -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
+    # Append only: the lines already there keep their bytes. A last line without its newline gets one first.
+    $lead = if ((Test-Path $Tracked) -and (Get-Item $Tracked).Length -gt 0 -and -not ([IO.File]::ReadAllText($Tracked).EndsWith("`n"))) { "`n" } else { '' }
+    [IO.File]::AppendAllText($Tracked, $lead + ($add -join "`n") + "`n", [Text.UTF8Encoding]::new($false))
   }
   return $add.Count
 }

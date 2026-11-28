@@ -10,7 +10,8 @@ Usage: <python> -I tools/land_history.py <history.jsonl> [--ledger tasks/README.
 merged, or no `outcome`: the older lines) has task, sha, date, verdict PASS|SKIP, attempts, first_commit when
 known and phase seconds rebase_s ... perf_shares_s; `attempts` counts the prepare passes of one submit (a pass
 after the first means the merge refused and asked for a fresh prepare). A refused or failed line has task,
-date, `step` and `cause`; a merge_finished line is `land.ps1 merge`'s own finish; a dry_run line is dropped.
+date, `step` and `cause` (busy, tree, rebase, scenes, canary, build, suite, gate, status, perf, ci, review,
+evidence, usage, merge); a merge_finished line is `land.ps1 merge`'s own finish; a dry_run line is dropped.
 The tables are over merged lines, plus refusals by cause and step; the ledger (`--ledger`) adds "second
 try" entries and "+X measured ... against +Y declared" for gate seconds.
 Prints at most 40 lines. Reads the paths it is given and nothing else; standard library only.

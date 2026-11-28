@@ -116,10 +116,13 @@ function Restore-OriginLand {
 $script:LandClock = [Diagnostics.Stopwatch]::StartNew()
 $script:LandDone = $false      # a merged or merge_finished line is written: nothing after it adds a failed one
 $script:MergeSha = $null
-$script:LandCauseOf = @{ prepare = 'tree'; rebase = 'rebase'; scenes = 'suite'; canary = 'canary'; build = 'tree'; blender = 'suite'
-  gate = 'gate'; perf = 'perf'; ci = 'ci'; review = 'review'; merge = 'merge' }
+$script:LandCauseOf = @{ prepare = 'tree'; rebase = 'rebase'; scenes = 'scenes'; canary = 'canary'; build = 'build'; blender = 'suite'
+  gate = 'gate'; perf = 'perf'; status = 'status'; ci = 'ci'; review = 'review'; merge = 'merge' }
 function Write-LandOutcome([string]$Outcome, [string]$Cause = '', $Extra = $null) {
-  # A history write that fails warns and never changes the exit code.
+  # A history write that fails warns and never changes the exit code. history-export has no task and writes no line.
+  if ($Mode -eq 'history-export' -or -not $Number) { return }
+  # Set first: a failed write or a throw after a merge must not add a `failed` line for a merged landing.
+  if ($Outcome -in 'merged', 'merge_finished') { $script:LandDone = $true }
   try {
     $step = $script:LandStep
     if (-not $Cause -and $Outcome -in 'refused', 'failed') { $Cause = $script:LandCauseOf[$step] }
@@ -132,7 +135,6 @@ function Write-LandOutcome([string]$Outcome, [string]$Cause = '', $Extra = $null
     if ($DryRun) { $rec['dry_run'] = $true }
     if ($Extra) { foreach ($k in $Extra.Keys) { $rec[$k] = $Extra[$k] } }
     Add-LandingHistory $mainCheckout $rec
-    if ($Outcome -in 'merged', 'merge_finished') { $script:LandDone = $true }
   } catch { Write-Host "WARN land: history line not written: $($_.Exception.Message)" }
 }
 function Refuse([string]$why, [string]$cause = '') { Undo-LandCommit; Write-Host "REFUSE land: $why"; Write-LandOutcome 'refused' $cause; exit 1 }
@@ -177,6 +179,7 @@ function Invoke-Scenes {
 }
 
 function Invoke-Prepare {
+  $script:LandStep = 'prepare'   # a re-prepare starts over; the last step of the attempt before is not this one's
   $branch = (GitX branch --show-current)
   if ($branch -notmatch "^task/$Number-") { Refuse "branch '$branch' is not task/$Number-*" 'tree' }
   if ((GitX status --porcelain)) { Refuse 'working tree is not clean' 'tree' }
@@ -354,11 +357,14 @@ function Invoke-Prepare {
   }
   if ($desc -match 'waited ([\d.]+) s') { $script:LandTimes['lock_wait_s'] += [double]$Matches[1] }
   if ($desc.Length -gt 140) { $desc = $desc.Substring(0, 140) }
+  # What fails from here is not the gate's: the status post, then (submit) the verdict comments. A red gate keeps its step.
+  $gateStep = $script:LandStep
+  $script:LandStep = 'status'
   Set-Content -Path (Join-Path $dir 'gate.json') -Value (@{ sha = $sha; state = $state; description = $desc } | ConvertTo-Json)
   # GhX retries a 5xx first; a post that still fails is a failure after the commit like any other (undone).
   try { $null = GhX api "repos/{owner}/{repo}/statuses/$sha" -f "state=$state" -f 'context=astroray/gate' -f "description=$desc" }
   catch { Fail "prepare $Number sha $($sha.Substring(0, 9)): gate $state, but posting astroray/gate failed: $($_.Exception.Message)" }
-  if ($state -ne 'success') { Fail "prepare $Number sha $($sha.Substring(0, 9)) astroray/gate $state" }
+  if ($state -ne 'success') { $script:LandStep = $gateStep; Fail "prepare $Number sha $($sha.Substring(0, 9)) astroray/gate $state" }
   if ($Mode -eq 'prepare') {
     $pr = GhX pr list --head $branch --state open --json number | ConvertFrom-Json
     if (-not $pr) { Write-Host "no PR yet: gh pr create --base main --head $branch --fill" }
@@ -485,6 +491,7 @@ function Invoke-Submit {
     $sha = $script:GatedSha
     $branch = (GitX branch --show-current)
     $n = $script:PrNumber
+    $script:LandStep = 'review'
     $null = GhX pr comment $n --body $(if ($Verdict -eq 'PASS') { "REVIEW PASS $sha" } else { "REVIEW SKIP $sha (O31)" })
     if ($Evidence) { $null = GhX pr comment $n --body $(if ($Evidence -match '^evidence:') { $Evidence } else { "evidence: $Evidence" }) }
     Measure-LandPhase 'ci_wait_s' { Wait-Ci $branch $sha ([int]$n) }
@@ -515,6 +522,8 @@ function Complete-Submit([int]$attempts) {
 }
 
 try {
+  # Rule 5: a redirected history is said aloud, so a run is never silently kept out of the real file.
+  if ($env:ASTRORAY_LAND_HISTORY) { Write-Host "history: ASTRORAY_LAND_HISTORY redirects the history to $($env:ASTRORAY_LAND_HISTORY)" }
   # merge takes no landing marker, so there is nothing to queue behind: say so instead of ignoring the switch.
   if ($Mode -eq 'history-export') {
     # The lead's copy of the live history into the tracked per-machine file (the live file stays the append file).
@@ -524,7 +533,7 @@ try {
     exit 0
   }
   if (-not $Number) { Write-Host "REFUSE land: $Mode needs a task number"; exit 1 }
-  if ($Mode -eq 'merge' -and $Queue) { Refuse '-Queue applies to prepare and submit; merge takes no landing marker and does not wait' 'busy' }
+  if ($Mode -eq 'merge' -and $Queue) { Refuse '-Queue applies to prepare and submit; merge takes no landing marker and does not wait' 'usage' }
   if ($Mode -ne 'merge') {
     if ($Mode -eq 'submit') {
       if ($Verdict -notin 'PASS', 'SKIP') { Refuse "submit needs a verdict: land.ps1 submit $Number PASS|SKIP" 'review' }
@@ -552,7 +561,7 @@ try {
 } catch {
   Undo-LandCommit
   Write-Host "FAIL land $Mode ${Number}: $($_.Exception.Message)"
-  if (-not $script:LandDone) { Write-LandOutcome 'failed' }
+  if (-not $script:LandDone -and $Mode -ne 'history-export') { Write-LandOutcome 'failed' }
   exit 1
 } finally {
   Exit-LandRunning

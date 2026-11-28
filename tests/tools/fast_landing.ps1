@@ -229,6 +229,16 @@ Exit-LandRunning
   Check 'export adds the 4 live lines the tracked file lacks (not the dry-run one)' ($added -eq 4 -and $tl.Count -eq 5) $tl
   Check 'export keeps file order' (($tl -join "`n") -eq ((@(Get-Content $liveHist | Where-Object { $_ -notmatch 'dry_run' })) -join "`n"))
   Check 'a second export adds nothing' ((Export-LandingHistory $liveHist $tracked) -eq 0 -and @(Get-Content $tracked).Count -eq 5)
+  # Append only: an existing line keeps its bytes (here a CRLF one); a missing live file is an error, not a new file.
+  $tr = Join-Path $tmp 'tracked_crlf.jsonl'
+  $first = (Get-Content $liveHist)[0]
+  [IO.File]::WriteAllText($tr, "$first`r`n", [Text.UTF8Encoding]::new($false))
+  $null = Export-LandingHistory $liveHist $tr
+  Check 'export keeps existing bytes' ([IO.File]::ReadAllText($tr).StartsWith("$first`r`n"))
+  $gone = Join-Path $tmp 'no_live.jsonl'; $tr2 = Join-Path $tmp 'tracked2.jsonl'
+  $threwLive = $false
+  try { $null = Export-LandingHistory $gone $tr2 } catch { $threwLive = $true }
+  Check 'a missing live file is an error and creates nothing' ($threwLive -and -not (Test-Path $tr2) -and -not (Test-Path $gone))
   $env:ASTRORAY_LAND_HISTORY = Join-Path $tmp 'override/h.jsonl'
   try {
     Add-LandingHistory $main ([ordered]@{ task = 1; outcome = 'refused'; step = 'tree' })
@@ -247,6 +257,58 @@ Exit-LandRunning
   . (Join-Path $root 'tools/lib/python.ps1')
   $gr = @(& (Get-ArPython) -I -c "import sys; sys.path.insert(0, sys.argv[1]); import gate_table; print([r for _, r in gate_table.read_history(sys.argv[2])])" (Join-Path $root 'tools') $gh 2>&1 | ForEach-Object { "$_" })
   Check 'gate_table reds: merged by its rule, refused at gate red, other steps and merge_finished and dry runs skipped' ($gr[-1] -eq '[False, True, True]') $gr
+
+  # Write-LandOutcome itself, taken from land.ps1 with its cause map, driven without gh: the merged, merge_finished,
+  # RERUN (refused at merge), cause-from-step and dry-run shapes, the history-export silence and the LandDone guard.
+  # Not reachable here (fixture cases in run_cases.ps1 cover Refuse, Fail and the step moves; a real landing alone
+  # covers the merged line written by Complete-Submit): the call sites that need `gh` or a merge.
+  $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $root 'tools/land.ps1'), [ref]$null, [ref]$null)
+  $wo = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Write-LandOutcome' }, $true)
+  $co = $ast.FindAll({ param($n) $n -is [Management.Automation.Language.AssignmentStatementAst] -and $n.Left.Extent.Text -eq '$script:LandCauseOf' }, $true)
+  Check 'land.ps1 defines Write-LandOutcome and its cause map' ($wo.Count -eq 1 -and $co.Count -eq 1)
+  if ($wo.Count -eq 1 -and $co.Count -eq 1) {
+    . (Join-Path $root 'tools/lib/machine.ps1')
+    . ([scriptblock]::Create($wo[0].Extent.Text))
+    Invoke-Expression $co[0].Extent.Text
+    $script:ArMachineIdForTest = 'tm'
+    $mainCheckout = $main; $Number = '777'; $Mode = 'submit'; $DryRun = $false
+    $script:LandClock = [Diagnostics.Stopwatch]::StartNew(); $script:LandDone = $false; $script:LandSha = 'abc'; $script:MergeSha = $null
+    $woh = Join-Path $tmp 'wo/h.jsonl'
+    $env:ASTRORAY_LAND_HISTORY = $woh
+    function Read-Wo { @(Get-Content $woh -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json }) }
+    try {
+      $script:LandStep = 'review'; Write-LandOutcome 'refused'
+      $r = (Read-Wo)[-1]
+      Check 'refused: cause from the step, sha, machine, task, mode' ($r.outcome -eq 'refused' -and $r.step -eq 'review' -and $r.cause -eq 'review' -and $r.sha -eq 'abc' -and $r.machine -eq 'tm' -and $r.task -eq 777 -and $r.mode -eq 'submit') $r
+      Check 'a refusal does not set LandDone' (-not $script:LandDone)
+      $script:LandStep = 'status'; Write-LandOutcome 'failed'
+      $r = (Read-Wo)[-1]
+      Check 'failed after a green gate: step status, cause status' ($r.outcome -eq 'failed' -and $r.step -eq 'status' -and $r.cause -eq 'status') $r
+      $script:LandStep = 'build'; Write-LandOutcome 'refused'
+      Check 'build has its own cause' ((Read-Wo)[-1].cause -eq 'build')
+      $script:LandStep = 'merge'; $Mode = 'merge'; Write-LandOutcome 'refused' 'merge'
+      $r = (Read-Wo)[-1]
+      Check 'RERUN shape: refused, step merge, cause merge' ($r.outcome -eq 'refused' -and $r.step -eq 'merge' -and $r.cause -eq 'merge' -and $r.mode -eq 'merge') $r
+      $Mode = 'submit'; $DryRun = $true; Write-LandOutcome 'refused' 'busy'; $DryRun = $false
+      Check 'a dry run is flagged' ((Read-Wo)[-1].dry_run -eq $true)
+      $script:MergeSha = 'squash1'; $script:LandStep = 'merge'
+      Write-LandOutcome 'merged' '' ([ordered]@{ verdict = 'PASS'; attempts = 1; first_commit = '2026-11-29T01:00:00+00:00'; gate_s = 12.5 })
+      $r = (Read-Wo)[-1]
+      Check 'merged shape: squash sha, verdict, attempts, first_commit, gate_s, no cause' ($r.outcome -eq 'merged' -and $r.sha -eq 'squash1' -and $r.verdict -eq 'PASS' -and $r.attempts -eq 1 -and $r.first_commit -and $r.gate_s -eq 12.5 -and -not $r.cause) $r
+      Check 'a merged line sets LandDone' $script:LandDone
+      $script:LandDone = $false; $Mode = 'merge'; Write-LandOutcome 'merge_finished'
+      $r = (Read-Wo)[-1]
+      Check 'merge_finished shape: no cause, LandDone set' ($r.outcome -eq 'merge_finished' -and -not $r.cause -and $script:LandDone) $r
+      $n0 = (Read-Wo).Count
+      $Mode = 'history-export'; Write-LandOutcome 'failed'; $Mode = 'prepare'; $Number = ''; Write-LandOutcome 'failed'; $Number = '777'
+      Check 'history-export, or no task number, writes no line' ((Read-Wo).Count -eq $n0)
+      # A history path that cannot be written: WARN, no throw, and LandDone is set before the write.
+      $script:LandDone = $false; $Mode = 'submit'
+      $env:ASTRORAY_LAND_HISTORY = $tmp
+      $msg = @(Write-LandOutcome 'merged' '' ([ordered]@{ verdict = 'PASS'; attempts = 1 }) 6>&1 | ForEach-Object { "$_" })
+      Check 'a history write that fails warns and still sets LandDone' ($script:LandDone -and @($msg | Where-Object { $_ -like 'WARN land: history line not written*' }).Count -eq 1) $msg
+    } finally { Remove-Item Env:ASTRORAY_LAND_HISTORY -ErrorAction SilentlyContinue }
+  }
 
   # Wait-LandRunning (run by a child started above): past ASTRORAY_LAND_QUEUE_TIMEOUT_S it fails loudly, naming the
   # limit, and it has not taken the marker; it returns only once the owner is gone, and then the marker is its own:

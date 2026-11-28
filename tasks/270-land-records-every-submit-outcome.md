@@ -10,11 +10,11 @@ Do:
 3. A `-DryRun` and one fixture run that refuses at the canary step; paste the appended line. Run `land_history.py` over docs/retro/land-history-rtx5070ti-8c16t.jsonl and paste the first 12 lines: it must read the snapshot unchanged.
 Acceptance: `pwsh tools/check.ps1 fast` and `pwsh tools/check.ps1 gate` pass; `pwsh -NoProfile -File tests/tools/run_fast.ps1`; `pwsh -NoProfile -File tests/tools/fast_landing.ps1`; `pwsh -NoProfile -File tests/tools/land_fixture/run_cases.ps1` (about minutes: the lead's window); `<python> -I tools/land_history.py --self-test`; `<python> -I tools/lint.py` clean; `pwsh -NoProfile -File tests/tools/fast_gate_table.ps1`.
 Look at: none.
-Canary: tasks/270.canary.patch must turn red: `pwsh -NoProfile -File tests/tools/fast_land_history.ps1`, `pwsh -NoProfile -File tests/tools/fast_landing.ps1` (the patch counts a refused line as a landing in land_history.py and lets `Refuse` skip its history write).
+Canary: tasks/270.canary.patch must turn red: `pwsh -NoProfile -File tests/tools/fast_land_history.ps1`, `pwsh -NoProfile -File tests/tools/fast_landing.ps1`, `pwsh -NoProfile -File tests/tools/land_fixture/run_cases.ps1` (the patch counts a refused line as a landing in land_history.py and lets `Refuse` skip its history write).
 Budget: gate +0.3 s declared (the self-test gains cases; `fast_landing` runs in `check full`, +0.5 s there; stop and ask above 1 s); kernel rows: none.
 Depends on: 268. Collisions: tools/land.ps1 with 245 (lines 240-265, the Blender suites) and 268 (perf refusals at 277-320, if it moves them); 270 lands after 268 and rebases on 245; landing.ps1 with no open task; tools/gate_table.py with 212's table users; tests/tools/fast_landing.ps1 with 268's fixtures only by file listing.
 Size: S (about 140 lines of script); stop and report at 2x. Split point: the writer first, the tracked file second.
 Progress:
 - Files: tools/land.ps1, tools/lib/landing.ps1, tools/land_history.py, tools/gate_table.py, tests/tools/fast_landing.ps1, tests/tools/land_fixture/run_cases.ps1, tasks/270.canary.patch; docs/LEAD.md and 0009 d26 lines proposed in the PR (not edited).
 - Writer, readers, fixture cases, canary patch (5 hunks, red), 0009 d26 sentence done; check fast and gate pass.
-- Proposed, not edited: docs/LEAD.md lesson 3 line: "The landing history is out/land/history.jsonl (live, git-ignored); the lead runs land.ps1 history-export after a landing session to commit docs/retro/land-history-<machine id>.jsonl."
+- 0009 d26 sentence added; docs/LEAD.md not edited, proposed line: lesson 3 line: "The landing history is out/land/history.jsonl (live, git-ignored); the lead runs land.ps1 history-export after a landing session to commit docs/retro/land-history-<machine id>.jsonl."

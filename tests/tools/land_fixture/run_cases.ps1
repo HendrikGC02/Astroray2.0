@@ -21,7 +21,9 @@ $expect = [ordered]@{
   e = @{ Exit = 1; Match = "REFUSE land: canary item errored: .*script 'tools/no_such_script.ps1' does not exist"; Cause = 'canary' }
   f = @{ Exit = 0; Match = 'PASS prepare 999'; Also = 'WARN canary: inert hunk src/code.txt:' }
   g = @{ Exit = 1; Match = "REFUSE land: canary 'fixture/new case' turns red only with several hunks together"; Cause = 'canary' }
-  h = @{ Exit = 1; Match = 'undid \(land\) commit'; Also = '^gate stub args: gate -Landing$'; Live = $true; Outcome = 'failed'; Cause = 'gate' }
+  h = @{ Exit = 1; Match = 'undid \(land\) commit'; Also = '^gate stub args: gate -Landing$'; Live = $true; Outcome = 'failed'; Cause = 'gate'; Step = 'gate' }
+  # A green gate whose status post fails: the failure is not the gate's.
+  l = @{ Exit = 1; Match = 'FAIL land: prepare 999 sha .* but posting astroray/gate failed'; Also = 'undid \(land\) commit'; Live = $true; Outcome = 'failed'; Cause = 'status'; Step = 'status' }
   i = @{ Exit = 1; Match = 'REFUSE land: another land\.ps1 is running \(pid \d+, started '; Cause = 'busy' }
   j = @{ Exit = 1; Match = 'REFUSE land: out/bin/astroray_core\.dll is loaded by pwsh \(pid \d+\)'; Cause = 'busy' }
   k = @{ Exit = 1; Match = 'REFUSE land: rebase on origin/main conflicts in: tests/cpu/test_fixture\.cpp'; Also = 'undid \(land\) commit [0-9a-f]{9} on origin'; Live = $true; Cause = 'rebase' }
@@ -82,7 +84,7 @@ foreach ($c in $expect.Keys) {
       $hl = @(Get-Content $histFile -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -Last 1)
       $want = if ($e.Outcome) { $e.Outcome } else { 'refused' }
       $hj = if ($hl.Count) { $hl[0] | ConvertFrom-Json } else { $null }
-      if (-not $hj -or $hj.outcome -ne $want -or $hj.cause -ne $e.Cause -or -not $hj.step -or -not $hj.machine -or $hj.task -ne 999) { $extra += "history line is not a $want line with cause $($e.Cause): $($hl -join '')" }
+      if (-not $hj -or $hj.outcome -ne $want -or $hj.cause -ne $e.Cause -or -not $hj.step -or ($e.Step -and $hj.step -ne $e.Step) -or -not $hj.machine -or $hj.task -ne 999) { $extra += "history line is not a $want line with cause $($e.Cause): $($hl -join '')" }
     }
     if ($e.Live) {
       $subject = (& git -C $work log -1 --format=%s)
@@ -109,4 +111,4 @@ foreach ($c in $expect.Keys) {
   }
 }
 if ($bad -gt 0) { Write-Host "FAIL run_cases: $bad case(s) did not behave as expected"; exit 1 }
-Write-Host 'PASS run_cases: a, c, e, g, i, j refused; b, d, f accepted; h gate failure undone; k origin restored after a re-prepare'
+Write-Host 'PASS run_cases: a, c, e, g, i, j refused; b, d, f accepted; h gate failure undone (step gate); l a failure after a green gate is step status; k origin restored after a re-prepare'
