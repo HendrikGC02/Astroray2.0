@@ -16,3 +16,5 @@ Depends on: 268. Collisions: tools/land.ps1 with 245 (lines 240-265, the Blender
 Size: S (about 140 lines of script); stop and report at 2x. Split point: the writer first, the tracked file second.
 Progress:
 - Files: tools/land.ps1, tools/lib/landing.ps1, tools/land_history.py, tools/gate_table.py, tests/tools/fast_landing.ps1, tests/tools/land_fixture/run_cases.ps1, tasks/270.canary.patch; docs/LEAD.md and 0009 d26 lines proposed in the PR (not edited).
+- Writer, readers, fixture cases, canary patch (5 hunks, red), 0009 d26 sentence done; check fast and gate pass.
+- Proposed, not edited: docs/LEAD.md lesson 3 line: "The landing history is out/land/history.jsonl (live, git-ignored); the lead runs land.ps1 history-export after a landing session to commit docs/retro/land-history-<machine id>.jsonl."
